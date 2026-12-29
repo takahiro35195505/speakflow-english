@@ -182,7 +182,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     }
   };
 
-  const handleToggleMic = async () => {
+  const handleToggleMic = () => {
     if (isRecording) {
       captureRef.current?.stop();
       return;
@@ -196,16 +196,16 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     setErrorMsg(null);
     try {
       setIsRecording(true);
-      const session = await startVoiceCapture(
+      const session = startVoiceCapture(
         settings.accent,
         {
           onInterim: (text) => setInputText(text),
-          onComplete: (finalTranscript) => {
+          onComplete: (finalTranscript, _audioUrl, hadError) => {
             captureRef.current = null;
             setIsRecording(false);
             if (finalTranscript.trim()) {
               void submitUserMessage(finalTranscript);
-            } else {
+            } else if (!hadError) {
               setErrorMsg('音声を聞き取れませんでした。もう一度お試しください。');
             }
           },

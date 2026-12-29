@@ -134,16 +134,16 @@ export const ShadowingView: React.FC<ShadowingViewProps> = ({
       onEnd: () => {
         setIsSpeakingModel(false);
         if (triggerShadowingRecord && speechSupported) {
-          void handleStartRecording();
+          handleStartRecording();
         }
       },
       onError: () => setIsSpeakingModel(false),
     });
   };
 
-  const handleStartRecording = async () => {
+  const handleStartRecording = () => {
     if (!speechSupported) {
-      setErrorMsg('お使いのブラウザは音声認識に対応していません。ChromeまたはEdgeでお試しください。');
+      setErrorMsg('お使いのブラウザは音声認識に対応していません。ChromeまたはSafariでお試しください。');
       return;
     }
     stopSpeaking();
@@ -154,15 +154,17 @@ export const ShadowingView: React.FC<ShadowingViewProps> = ({
 
     try {
       setIsRecording(true);
-      const session = await startVoiceCapture(
+      const session = startVoiceCapture(
         settings.accent,
         {
           onInterim: (text) => setInterimText(text),
-          onComplete: (finalTranscript, audioUrl) => {
+          onComplete: (finalTranscript, audioUrl, hadError) => {
             captureRef.current = null;
             setIsRecording(false);
             if (!finalTranscript) {
-              setErrorMsg('音声が認識できませんでした。もう一度マイクに近づいて話してみてください。');
+              if (!hadError) {
+                setErrorMsg('音声が認識できませんでした。もう一度マイクに近づいて話してみてください。');
+              }
               return;
             }
             const evaluated = evaluatePronunciation(currentPhrase.en, finalTranscript, audioUrl);

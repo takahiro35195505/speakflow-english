@@ -188,7 +188,7 @@ export const CustomTrainerView: React.FC<CustomTrainerViewProps> = ({
       onEnd: () => {
         setIsSpeakingModel(false);
         if (triggerAutoRecord && speechSupported && mode === 'shadowing') {
-          void handleStartShadowRecording();
+          handleStartShadowRecording();
         }
       },
       onError: () => setIsSpeakingModel(false),
@@ -196,7 +196,7 @@ export const CustomTrainerView: React.FC<CustomTrainerViewProps> = ({
   };
 
   // Composition voice input
-  const handleToggleCompMic = async () => {
+  const handleToggleCompMic = () => {
     if (isRecordingComp) {
       captureRef.current?.stop();
       return;
@@ -209,15 +209,17 @@ export const CustomTrainerView: React.FC<CustomTrainerViewProps> = ({
     setErrorMsg(null);
     try {
       setIsRecordingComp(true);
-      const session = await startVoiceCapture(
+      const session = startVoiceCapture(
         settings.accent,
         {
           onInterim: (t) => setCompInput(t),
-          onComplete: (finalTranscript) => {
+          onComplete: (finalTranscript, _audioUrl, hadError) => {
             captureRef.current = null;
             setIsRecordingComp(false);
             if (finalTranscript.trim()) {
               setCompInput(finalTranscript.trim());
+            } else if (!hadError) {
+              setErrorMsg('音声が認識できませんでした。もう一度はっきり話してみてください。');
             }
           },
           onError: (msg) => setErrorMsg(msg),
@@ -261,10 +263,10 @@ export const CustomTrainerView: React.FC<CustomTrainerViewProps> = ({
   };
 
   // Shadowing recording
-  const handleStartShadowRecording = async () => {
+  const handleStartShadowRecording = () => {
     if (!activeItem) return;
     if (!speechSupported) {
-      setErrorMsg('音声認識に対応したブラウザ（Chrome / Edge）でお試しください。');
+      setErrorMsg('音声認識に対応したブラウザ（Chrome / Safari）でお試しください。');
       return;
     }
     stopSpeaking();
@@ -275,15 +277,17 @@ export const CustomTrainerView: React.FC<CustomTrainerViewProps> = ({
 
     try {
       setIsRecordingShadow(true);
-      const session = await startVoiceCapture(
+      const session = startVoiceCapture(
         settings.accent,
         {
           onInterim: (t) => setInterimShadow(t),
-          onComplete: (finalTranscript, audioUrl) => {
+          onComplete: (finalTranscript, audioUrl, hadError) => {
             captureRef.current = null;
             setIsRecordingShadow(false);
             if (!finalTranscript) {
-              setErrorMsg('音声が認識できませんでした。もう一度はっきり話してみてください。');
+              if (!hadError) {
+                setErrorMsg('音声が認識できませんでした。もう一度はっきり話してみてください。');
+              }
               return;
             }
             const evaluated = evaluatePronunciation(
