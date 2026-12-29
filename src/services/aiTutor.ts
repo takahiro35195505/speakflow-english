@@ -1,0 +1,652 @@
+import {
+  ChatFeedback,
+  CompositionEvalResult,
+  CustomPhraseItem,
+  SceneInfo,
+  SuggestedReply,
+  ToneStyle,
+} from '../types';
+import { evaluatePronunciation } from '../utils/pronunciation';
+
+export interface RoleplayResponse {
+  replyEn: string;
+  replyJa: string;
+  feedback: ChatFeedback;
+  suggestedReplies: SuggestedReply[];
+  interactionId?: string;
+  usedAi: boolean;
+  isScenarioComplete?: boolean;
+}
+
+const ROLEPLAY_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    replyEn: {
+      type: 'string',
+      description:
+        'Natural, friendly English response in character (1-2 short sentences suitable for beginner-to-intermediate learners).',
+    },
+    replyJa: {
+      type: 'string',
+      description: 'Natural Japanese translation of replyEn.',
+    },
+    naturalAlternative: {
+      type: 'string',
+      description:
+        'A more natural, idiomatic way a native speaker would say what the user just tried to express.',
+    },
+    feedbackJa: {
+      type: 'string',
+      description:
+        'Concise, encouraging Japanese feedback (1-2 sentences) on phrasing, grammar, or nuance.',
+    },
+    pronunciationFocus: {
+      type: 'string',
+      description:
+        'One actionable Japanese pronunciation tip (linking, weak forms, flap T, TH, R/L, or stress) based on naturalAlternative or what the user said.',
+    },
+    suggestedReplies: {
+      type: 'array',
+      description:
+        '2 to 3 helpful next reply options the learner can say in response to replyEn.',
+      items: {
+        type: 'object',
+        properties: {
+          en: { type: 'string' },
+          ja: { type: 'string' },
+          linking: { type: 'string', description: 'Katakana linking pronunciation guide.' },
+        },
+        required: ['en', 'ja', 'linking'],
+      },
+    },
+  },
+  required: [
+    'replyEn',
+    'replyJa',
+    'naturalAlternative',
+    'feedbackJa',
+    'pronunciationFocus',
+    'suggestedReplies',
+  ],
+};
+
+const TRANSLATION_SCHEMA = {
+  type: 'object',
+  properties: {
+    en: {
+      type: 'string',
+      description:
+        'Natural spoken English translation that a native speaker would actually say in conversation.',
+    },
+    alternativeEn: {
+      type: 'string',
+      description: 'A second natural variation or slightly different phrasing.',
+    },
+    ipa: {
+      type: 'string',
+      description: 'IPA pronunciation transcription for the primary English sentence.',
+    },
+    linkingGuide: {
+      type: 'string',
+      description:
+        'Katakana pronunciation guide showing English linking, weak forms, and flap T so Japanese learners can shadow naturally.',
+    },
+    pronunciationTip: {
+      type: 'string',
+      description:
+        'Actionable Japanese pronunciation advice (1-2 sentences) focusing on linking, stress, or difficult sounds in this sentence.',
+    },
+    grammarPoint: {
+      type: 'string',
+      description:
+        'Concise Japanese explanation (1-2 sentences) of why this phrasing works well in conversation.',
+    },
+    chunks: {
+      type: 'array',
+      description: '3 to 5 meaningful English word chunks in order for composition hints.',
+      items: { type: 'string' },
+    },
+  },
+  required: [
+    'en',
+    'alternativeEn',
+    'ipa',
+    'linkingGuide',
+    'pronunciationTip',
+    'grammarPoint',
+    'chunks',
+  ],
+};
+
+const COMPOSITION_EVAL_SCHEMA = {
+  type: 'object',
+  properties: {
+    score: {
+      type: 'number',
+      description: 'Score from 0 to 100 based on meaning accuracy, naturalness, and grammar.',
+    },
+    verdictJa: {
+      type: 'string',
+      description: 'Encouraging Japanese evaluation (1-2 sentences) noting what worked well.',
+    },
+    betterExpression: {
+      type: 'string',
+      description: 'Natural native-like English phrasing for the intended Japanese meaning.',
+    },
+    tipJa: {
+      type: 'string',
+      description:
+        'One concise Japanese tip for improving phrasing, grammar, or spoken rhythm next time.',
+    },
+  },
+  required: ['score', 'verdictJa', 'betterExpression', 'tipJa'],
+};
+
+interface OfflineTemplate {
+  keywords: string[];
+  ja: string;
+  casual: Omit<CustomPhraseItem, 'id' | 'ja' | 'tone' | 'createdAt' | 'usedAi'>;
+  polite: Omit<CustomPhraseItem, 'id' | 'ja' | 'tone' | 'createdAt' | 'usedAi'>;
+}
+
+export const QUICK_JAPANESE_PROMPTS: string[] = [
+  '昨日の夜、友達と美味しいラーメンを食べに行った',
+  '週末は家でゆっくり映画を見る予定だよ',
+  'この近くにおすすめのカフェはありますか？',
+  'もう一度ゆっくり言ってもらえますか？',
+  'すみません、少し遅れそうです',
+  '英語の勉強を毎日少しずつ頑張っています',
+  '来週のミーティングの時間を少し変更できますか？',
+  '写真を撮ってもらってもいいですか？',
+];
+
+const OFFLINE_TEMPLATES: OfflineTemplate[] = [
+  {
+    keywords: ['ラーメン', '食べ', '友達'],
+    ja: '昨日の夜、友達と美味しいラーメンを食べに行った',
+    casual: {
+      en: 'I went out for some really good ramen with my friend last night.',
+      alternativeEn: 'Last night, I grabbed amazing ramen with a friend.',
+      ipa: '/aɪ wɛnt aʊt fər sʌm ˈrɪəli ɡʊd ˈrɑːmən wɪð maɪ frɛnd læst naɪt/',
+      linkingGuide: 'アイ ウェンタウ(ト) ファ サム リアリー グッ ラーメン ウィズ マイ フレン(ド) ラス ナイ(ト)',
+      pronunciationTip: 'went out は「ウェンタウト」、for は弱く「ファ」にします。last night の t はどちらも息を止めるだけでOK。',
+      grammarPoint: 'go out for 〜 を使うと「〜を食べに（飲みに）出かける」という自然な会話表現になります。',
+      chunks: ['I went out', 'for some really good ramen', 'with my friend', 'last night.'],
+    },
+    polite: {
+      en: 'Yesterday evening, I went to a great ramen restaurant with my friend.',
+      alternativeEn: 'I had delicious ramen with a friend last night.',
+      ipa: '/ˈjɛstərdeɪ ˈiːvnɪŋ aɪ wɛnt tu ə ɡreɪt ˈrɑːmən ˈrɛstərɑːnt wɪð maɪ frɛnd/',
+      linkingGuide: 'イエスタデイ イーヴニング、アイ ウェン トゥ ア グレイ(ト) ラーメン レストラン ウィズ マイ フレン(ド)',
+      pronunciationTip: 'restaurant は「レストラーント」ではなく2〜3音節で「レストラン(ト)」と軽く言うと通じます。',
+      grammarPoint: 'Yesterday evening を使うと少し丁寧で落ち着いた語り出しになります。',
+      chunks: ['Yesterday evening,', 'I went to a great ramen restaurant', 'with my friend.'],
+    },
+  },
+  {
+    keywords: ['週末', '映画', 'ゆっくり', '家'],
+    ja: '週末は家でゆっくり映画を見る予定だよ',
+    casual: {
+      en: "I'm planning to just chill at home and watch movies this weekend.",
+      alternativeEn: "I'm going to relax at home and watch a movie this weekend.",
+      ipa: '/aɪm ˈplænɪŋ tə dʒʌst tʃɪl æt hoʊm ænd wɑːtʃ ˈmuːviz ðɪs ˈwiːkɛnd/',
+      linkingGuide: 'アイム プラニング トゥ ジャス チロゥ アッ ホウム アン ウォッチ ムーヴィーズ ズィス ウィークエンド',
+      pronunciationTip: 'just chill の t は脱落して「ジャス チル」、at home は「アッ ホウム」とリズムよく繋ぎます。',
+      grammarPoint: 'chill at home は「家でまったりする」を表すネイティブ定番のカジュアル表現です。',
+      chunks: ["I'm planning to", 'just chill at home', 'and watch movies', 'this weekend.'],
+    },
+    polite: {
+      en: "I'm planning to relax at home and watch some movies this weekend.",
+      alternativeEn: "I'll probably spend the weekend relaxing at home with a movie.",
+      ipa: '/aɪm ˈplænɪŋ tə rɪˈlæks æt hoʊm ænd wɑːtʃ sʌm ˈmuːviz ðɪs ˈwiːkɛnd/',
+      linkingGuide: 'アイム プラニング トゥ リラックス アッ ホウム アン ウォッチ サム ムーヴィーズ ズィス ウィークエンド',
+      pronunciationTip: 'relax の r は舌を奥に引き、l は歯茎に当てて「リ・ラックス」とはっきり区別しましょう。',
+      grammarPoint: "I'm planning to 〜 で「〜する予定です」と自然に伝えられます。",
+      chunks: ["I'm planning to", 'relax at home', 'and watch some movies', 'this weekend.'],
+    },
+  },
+  {
+    keywords: ['近く', 'おすすめ', 'カフェ'],
+    ja: 'この近くにおすすめのカフェはありますか？',
+    casual: {
+      en: 'Do you know any good cafes around here?',
+      alternativeEn: 'Any good coffee spots nearby?',
+      ipa: '/duː juː noʊ ˈɛni ɡʊd kæˈfeɪz əˈraʊnd hɪr/',
+      linkingGuide: 'ドゥ ユ ノウ エニー グッ カフェイズ アラウン(ド) ヒア？',
+      pronunciationTip: 'around here は「アラウン ヒア」と d を軽く落として繋げると滑らかになります。',
+      grammarPoint: 'recommend を使わなくても Do you know any good 〜? でとても自然におすすめを聞けます。',
+      chunks: ['Do you know', 'any good cafes', 'around here?'],
+    },
+    polite: {
+      en: 'Could you recommend a nice cafe near here?',
+      alternativeEn: 'Would you happen to know a good cafe nearby?',
+      ipa: '/kʊd juː ˌrɛkəˈmɛnd ə naɪs kæˈfeɪ nɪr hɪr/',
+      linkingGuide: 'クッジュ レコメンダ ナイス カフェイ ニア ヒア？',
+      pronunciationTip: 'Could you は「クッジュ」、recommend a は「レコメンダ」と繋げて発音します。',
+      grammarPoint: 'Could you recommend 〜? は旅行先で店員さんやホテルスタッフに聞くのにぴったりの丁寧表現です。',
+      chunks: ['Could you recommend', 'a nice cafe', 'near here?'],
+    },
+  },
+  {
+    keywords: ['もう一度', 'ゆっくり', '言って'],
+    ja: 'もう一度ゆっくり言ってもらえますか？',
+    casual: {
+      en: 'Sorry, can you say that again a bit slower?',
+      alternativeEn: 'Could you repeat that a little slower?',
+      ipa: '/ˈsɑːri kæn juː seɪ ðæt əˈɡɛn ə bɪt ˈsloʊər/',
+      linkingGuide: 'ソーリー、キャン ユ セイ ザラゲン ア ビッ スロウアー？',
+      pronunciationTip: 'that again はフラップTで「ザラゲン」と繋がります。slower の l を丁寧に。',
+      grammarPoint: 'say that again は「もう一度言う」の定番。a bit slower を足すと柔らかいお願いになります。',
+      chunks: ['Sorry,', 'can you say that again', 'a bit slower?'],
+    },
+    polite: {
+      en: 'Excuse me, could you say that again a little more slowly, please?',
+      alternativeEn: 'Would you mind saying that again a bit more slowly?',
+      ipa: '/ɪkˈskjuːz mi kʊd juː seɪ ðæt əˈɡɛn ə ˈlɪtəl mɔːr ˈsloʊli pliːz/',
+      linkingGuide: 'イクスキューズ ミ、クッジュ セイ ザラゲン ア リロゥ モア スロウリー プリーズ？',
+      pronunciationTip: 'Could you →「クッジュ」、little →「リロゥ」。最後を少し上げ調子にすると丁寧な印象に。',
+      grammarPoint: 'Excuse me と please を添えるだけで、初対面の相手にも好印象な聞き返しになります。',
+      chunks: ['Excuse me,', 'could you say that again', 'a little more slowly,', 'please?'],
+    },
+  },
+  {
+    keywords: ['遅れ', 'すみません', '遅刻'],
+    ja: 'すみません、少し遅れそうです',
+    casual: {
+      en: "Sorry, I'm running a little late!",
+      alternativeEn: "I'm going to be a few minutes late, sorry!",
+      ipa: '/ˈsɑːri aɪm ˈrʌnɪŋ ə ˈlɪtəl leɪt/',
+      linkingGuide: 'ソーリー、アイム ラニング ア リロゥ レイ(ト)！',
+      pronunciationTip: 'running a は「ラニンガ」、little は「リロゥ」、late の t は息を止める感じで軽く。',
+      grammarPoint: 'be running late は「予定より遅れている・遅れそうだ」を表す超頻出フレーズです！',
+      chunks: ['Sorry,', "I'm running", 'a little late!'],
+    },
+    polite: {
+      en: "I'm so sorry, it looks like I'll be a few minutes late.",
+      alternativeEn: "Apologies, I'm running slightly behind schedule.",
+      ipa: '/aɪm soʊ ˈsɑːri ɪt lʊks laɪk aɪl bi ə fjuː ˈmɪnɪts leɪt/',
+      linkingGuide: 'アイム ソウ ソーリー、イッ ルックス ライク アゥ ビ ア フュー ミニッツ レイ(ト)',
+      pronunciationTip: 'looks like は「ルックス ライク」。I’ll be は短く「アゥビ」とリズムを取りましょう。',
+      grammarPoint: 'it looks like 〜 を使うと「〜になりそうです」と柔らかいクッション言葉になります。',
+      chunks: ["I'm so sorry,", 'it looks like', "I'll be", 'a few minutes late.'],
+    },
+  },
+  {
+    keywords: ['英語', '勉強', '毎日'],
+    ja: '英語の勉強を毎日少しずつ頑張っています',
+    casual: {
+      en: "I'm trying to practice English a little bit every day.",
+      alternativeEn: "I've been working on my English little by little every day.",
+      ipa: '/aɪm ˈtraɪɪŋ tə ˈpræktɪs ˈɪŋɡlɪʃ ə ˈlɪtəl bɪt ˈɛvri deɪ/',
+      linkingGuide: 'アイム トライング トゥ プラクティス イングリッシュ ア リロゥ ビッ エヴリデイ',
+      pronunciationTip: 'little bit は「リロゥ ビッ」、every は3音節ではなく2音節「エヴリ」で発音するのがコツ。',
+      grammarPoint: '会話では study よりも practice English や work on my English の方が「話せるように練習している」ニュアンスが出ます。',
+      chunks: ["I'm trying to", 'practice English', 'a little bit', 'every day.'],
+    },
+    polite: {
+      en: "I've been studying English a little bit every day to improve my speaking.",
+      alternativeEn: "I'm making an effort to practice English every day.",
+      ipa: '/aɪv bɪn ˈstʌdiɪŋ ˈɪŋɡlɪʃ ə ˈlɪtəl bɪt ˈɛvri deɪ tu ɪmˈpruːv maɪ ˈspiːkɪŋ/',
+      linkingGuide: 'アイヴ ビン スタディング イングリッシュ ア リロゥ ビッ エヴリデイ トゥ インプルーヴ マイ スピーキング',
+      pronunciationTip: "I've been は「アイヴ ビン」と軽く、improve の v をしっかり振動させましょう。",
+      grammarPoint: '現在完了進行形 I’ve been 〜ing を使うと「最近ずっと継続して頑張っている」ことが伝わります。',
+      chunks: ["I've been studying English", 'a little bit every day', 'to improve my speaking.'],
+    },
+  },
+  {
+    keywords: ['ミーティング', '会議', '変更', '時間'],
+    ja: '来週のミーティングの時間を少し変更できますか？',
+    casual: {
+      en: 'Can we move our meeting next week to a slightly different time?',
+      alternativeEn: 'Could we reschedule next week’s meeting?',
+      ipa: '/kæn wi muːv ˈaʊər ˈmiːtɪŋ nɛkst wiːk tu ə ˈslaɪtli ˈdɪfrənt taɪm/',
+      linkingGuide: 'キャン ウィ ムーヴ アワー ミーリング ネクス ウィーク トゥ ア スライトリー ディフレン(ト) タイム？',
+      pronunciationTip: 'meeting の t はアメリカ英語でフラップT「ミーリング」に。different は2音節「ディフレン(ト)」。',
+      grammarPoint: '予定をずらす時は change より move や reschedule が英語では自然です。',
+      chunks: ['Can we move', 'our meeting next week', 'to a slightly different time?'],
+    },
+    polite: {
+      en: 'Would it be possible to reschedule our meeting next week?',
+      alternativeEn: 'Could we possibly adjust the time for next week’s meeting?',
+      ipa: '/wʊd ɪt bi ˈpɑːsəbəl tə ˌriːˈskɛdʒuːl ˈaʊər ˈmiːtɪŋ nɛkst wiːk/',
+      linkingGuide: 'ウディッ ビ ポシボゥ トゥ リスケジュール アワー ミーリング ネクス ウィーク？',
+      pronunciationTip: 'Would it は「ウディッ」と繋げ、reschedule の r は舌を丸めて発音します。',
+      grammarPoint: 'Would it be possible to 〜? はビジネスでも旅行でも使える丁寧な相談フレーズです。',
+      chunks: ['Would it be possible', 'to reschedule', 'our meeting next week?'],
+    },
+  },
+  {
+    keywords: ['写真', '撮って'],
+    ja: '写真を撮ってもらってもいいですか？',
+    casual: {
+      en: 'Hey, could you take a picture of us?',
+      alternativeEn: 'Can you grab a quick photo for me?',
+      ipa: '/heɪ kʊd juː teɪk ə ˈpɪktʃər əv ʌs/',
+      linkingGuide: 'ヘイ、クッジュ テイカ ピクチャー オヴァス？',
+      pronunciationTip: 'take a は「テイカ」、of us は「オヴァス」と繋げると一気に自然なリズムになります！',
+      grammarPoint: 'take a picture of us / for me が定番。a quick photo とすると「サッと1枚」の気軽さが出ます。',
+      chunks: ['Hey,', 'could you take', 'a picture of us?'],
+    },
+    polite: {
+      en: 'Excuse me, would you mind taking a photo for us, please?',
+      alternativeEn: 'Excuse me, could you please take a picture for me?',
+      ipa: '/ɪkˈskjuːz mi wʊd juː maɪnd ˈteɪkɪŋ ə ˈfoʊtoʊ fər ʌs pliːz/',
+      linkingGuide: 'イクスキューズ ミ、ウッジュ マイン(ド) テイキング ア フォウトウ ファ ラス プリーズ？',
+      pronunciationTip: 'would you は「ウッジュ」、for us は「ファ ラス」と滑らかに繋がります。',
+      grammarPoint: 'Would you mind 〜ing? は「〜していただけますか？」という非常に丁寧な依頼表現です。',
+      chunks: ['Excuse me,', 'would you mind', 'taking a photo for us,', 'please?'],
+    },
+  },
+];
+
+export function splitIntoChunks(sentence: string): string[] {
+  const words = sentence.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= 4) return words;
+  const targetGroups = words.length <= 8 ? 3 : 4;
+  const size = Math.ceil(words.length / targetGroups);
+  const chunks: string[] = [];
+  for (let i = 0; i < words.length; i += size) {
+    chunks.push(words.slice(i, i + size).join(' '));
+  }
+  return chunks;
+}
+
+function buildOfflineResponse(
+  scene: SceneInfo,
+  userText: string,
+  turnIndex: number
+): RoleplayResponse {
+  const turns = scene.offlineTurns;
+  const clampedIndex = Math.min(turnIndex, turns.length - 1);
+  const currentTurn = turns[clampedIndex];
+  const lower = userText.toLowerCase();
+
+  const matched = currentTurn.expectedKeywords.some((kw) => lower.includes(kw));
+  const wordCount = userText.trim().split(/\s+/).filter(Boolean).length;
+
+  let feedbackJa: string;
+  if (matched && wordCount >= 4) {
+    feedbackJa = 'バッチリ意図が伝わっています！とても自然な流れで会話できています。';
+  } else if (matched) {
+    feedbackJa = 'キーワードがしっかり言えていて通じます！フレーズ全体で言うとさらに丁寧な印象になります。';
+  } else {
+    feedbackJa = '声に出して返答できて素晴らしいです！この場面では下の表現を使うとよりスムーズに通じます。';
+  }
+
+  const isComplete = turnIndex >= turns.length - 1;
+
+  return {
+    replyEn: currentTurn.aiEn,
+    replyJa: currentTurn.aiJa,
+    feedback: {
+      naturalAlternative: currentTurn.modelAnswer,
+      feedbackJa,
+      pronunciationFocus: currentTurn.pronunciationFocus,
+    },
+    suggestedReplies: currentTurn.suggestedReplies,
+    usedAi: false,
+    isScenarioComplete: isComplete,
+  };
+}
+
+export async function sendRoleplayTurn(params: {
+  scene: SceneInfo;
+  userText: string;
+  turnIndex: number;
+  apiKey?: string;
+  previousInteractionId?: string;
+}): Promise<RoleplayResponse> {
+  const { scene, userText, turnIndex, apiKey, previousInteractionId } = params;
+  const trimmedKey = apiKey?.trim();
+
+  if (!trimmedKey) {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    return buildOfflineResponse(scene, userText, turnIndex);
+  }
+
+  const { GoogleGenAI } = await import('@google/genai');
+  const client = new GoogleGenAI({ apiKey: trimmedKey });
+
+  const systemInstruction = [
+    `You are an encouraging English conversation partner & pronunciation coach for Japanese beginner-to-intermediate learners.`,
+    `Roleplay Scene: ${scene.titleEn} (${scene.titleJa}).`,
+    `Your role: ${scene.aiRole}. User's role: ${scene.userRole}.`,
+    `Opening line you already said: "${scene.openingEn}"`,
+    `Guidelines:`,
+    `- Keep replyEn short, natural, spoken everyday English (1-2 sentences) so the learner can listen and respond easily.`,
+    `- Always praise or encourage gently in feedbackJa (Japanese).`,
+    `- Give a specific spoken pronunciation tip in pronunciationFocus (Japanese), focusing on linking, flap T, weak forms, stress, or tricky consonants.`,
+    `- Provide 2-3 practical suggestedReplies for the learner's next turn, with katakana linking guide.`,
+  ].join('\n');
+
+  const interaction = await client.interactions.create({
+    model: 'gemini-helium',
+    system_instruction: systemInstruction,
+    input: userText,
+    previous_interaction_id: previousInteractionId,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: ROLEPLAY_RESPONSE_SCHEMA,
+    },
+  });
+
+  const rawText = interaction.output_text ?? '';
+  const parsed = JSON.parse(rawText) as {
+    replyEn: string;
+    replyJa: string;
+    naturalAlternative: string;
+    feedbackJa: string;
+    pronunciationFocus: string;
+    suggestedReplies: SuggestedReply[];
+  };
+
+  return {
+    replyEn: parsed.replyEn,
+    replyJa: parsed.replyJa,
+    feedback: {
+      naturalAlternative: parsed.naturalAlternative,
+      feedbackJa: parsed.feedbackJa,
+      pronunciationFocus: parsed.pronunciationFocus,
+    },
+    suggestedReplies: parsed.suggestedReplies ?? [],
+    interactionId: interaction.id,
+    usedAi: true,
+    isScenarioComplete: false,
+  };
+}
+
+export async function getAiPronunciationCoaching(params: {
+  targetPhrase: string;
+  spokenText: string;
+  score: number;
+  apiKey: string;
+}): Promise<string> {
+  const { GoogleGenAI } = await import('@google/genai');
+  const client = new GoogleGenAI({ apiKey: params.apiKey.trim() });
+  const interaction = await client.interactions.create({
+    model: 'gemini-helium',
+    store: false,
+    system_instruction:
+      'あなたは日本人向けの英語発音コーチです。簡潔に3行以内の日本語で、リンキング・音の脱落・口や舌の動きを具体的にアドバイスしてください。マークダウン記号は使わず読みやすい箇条書きにしてください。',
+    input: `お手本フレーズ: "${params.targetPhrase}"\n音声認識された発話: "${params.spokenText || '(認識なし)'}"\n一致スコア: ${params.score}点\nネイティブに一発で通じるための発音のコツを教えてください。`,
+  });
+  return (
+    interaction.output_text?.trim() ||
+    'もう一度ゆっくりお手本を聞いて、単語同士の繋がりを意識してみましょう。'
+  );
+}
+
+export async function translateJapaneseForTraining(params: {
+  japaneseText: string;
+  tone: ToneStyle;
+  apiKey?: string;
+}): Promise<{ item: CustomPhraseItem; fallbackNotice?: string }> {
+  const ja = params.japaneseText.trim();
+  const tone = params.tone;
+  const trimmedKey = params.apiKey?.trim();
+
+  if (trimmedKey) {
+    const { GoogleGenAI } = await import('@google/genai');
+    const client = new GoogleGenAI({ apiKey: trimmedKey });
+
+    const toneDesc =
+      tone === 'casual'
+        ? 'casual, friendly everyday spoken English (for friends/daily life)'
+        : 'polite, natural spoken English (for travel, restaurants, or workplace)';
+
+    const interaction = await client.interactions.create({
+      model: 'gemini-helium',
+      store: false,
+      system_instruction:
+        'You are an expert English conversation teacher & pronunciation coach for Japanese learners. Translate the user Japanese thought into natural spoken English and provide pronunciation/composition training metadata.',
+      input: `Japanese sentence I want to say: "${ja}"\nDesired tone: ${toneDesc}`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: TRANSLATION_SCHEMA,
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text ?? '{}') as {
+      en: string;
+      alternativeEn: string;
+      ipa: string;
+      linkingGuide: string;
+      pronunciationTip: string;
+      grammarPoint: string;
+      chunks: string[];
+    };
+
+    return {
+      item: {
+        id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ja,
+        en: parsed.en,
+        alternativeEn: parsed.alternativeEn || parsed.en,
+        tone,
+        ipa: parsed.ipa || '',
+        linkingGuide: parsed.linkingGuide || '',
+        pronunciationTip: parsed.pronunciationTip || '',
+        grammarPoint: parsed.grammarPoint || '',
+        chunks:
+          Array.isArray(parsed.chunks) && parsed.chunks.length > 0
+            ? parsed.chunks
+            : splitIntoChunks(parsed.en),
+        createdAt: Date.now(),
+        usedAi: true,
+      },
+    };
+  }
+
+  // Offline mode: match built-in high-quality templates first
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  const bestMatch = OFFLINE_TEMPLATES.map((tpl) => ({
+    tpl,
+    hits: tpl.keywords.filter((kw) => ja.includes(kw)).length + (tpl.ja === ja ? 10 : 0),
+  })).sort((a, b) => b.hits - a.hits)[0];
+
+  if (bestMatch && bestMatch.hits >= 1) {
+    const data = tone === 'casual' ? bestMatch.tpl.casual : bestMatch.tpl.polite;
+    return {
+      item: {
+        id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ja,
+        tone,
+        createdAt: Date.now(),
+        usedAi: false,
+        ...data,
+      },
+    };
+  }
+
+  // Generic offline fallback when user types a free-form Japanese sentence without API key
+  const fallbackEn =
+    tone === 'polite'
+      ? "I'd like to talk about this in more detail."
+      : 'I want to talk about this with you.';
+
+  return {
+    item: {
+      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ja,
+      en: fallbackEn,
+      alternativeEn: 'Let me share what I mean in English.',
+      tone,
+      ipa: '',
+      linkingGuide: '（下の「英文を編集」から練習したい英語を入力すると、そのまま発音＆英作文練習ができます）',
+      pronunciationTip:
+        '設定画面で Gemini APIキーを入力すると、どんな日本語でも自動でネイティブ英語＆リンキングガイドに変換されます。キーなしでも下の英文を自由に編集して練習できます！',
+      grammarPoint:
+        'オフラインモードでは、クイック例文を選ぶか英文を直接編集してシャドーイング・英作文トレーニングを行えます。',
+      chunks: splitIntoChunks(fallbackEn),
+      createdAt: Date.now(),
+      usedAi: false,
+    },
+    fallbackNotice:
+      '任意の日本語の自動翻訳には「設定」から Gemini APIキーの入力が必要です。キーなしでも下の「英文を編集」から練習したい英語をセットするか、上のクイック例文で今すぐ体験できます。',
+  };
+}
+
+export async function evaluateCompositionAttempt(params: {
+  ja: string;
+  targetEn: string;
+  userAnswer: string;
+  apiKey?: string;
+}): Promise<CompositionEvalResult> {
+  const { ja, targetEn, userAnswer, apiKey } = params;
+  const trimmedKey = apiKey?.trim();
+
+  if (trimmedKey) {
+    const { GoogleGenAI } = await import('@google/genai');
+    const client = new GoogleGenAI({ apiKey: trimmedKey });
+
+    const interaction = await client.interactions.create({
+      model: 'gemini-helium',
+      store: false,
+      system_instruction:
+        'You are an encouraging English composition & speaking coach for Japanese learners. Grade the learner English sentence against the intended Japanese meaning (accept valid alternative phrasings that convey the meaning naturally).',
+      input: `Intended Japanese: "${ja}"\nModel English: "${targetEn}"\nLearner's English attempt: "${userAnswer}"`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: COMPOSITION_EVAL_SCHEMA,
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text ?? '{}') as {
+      score: number;
+      verdictJa: string;
+      betterExpression: string;
+      tipJa: string;
+    };
+
+    return {
+      score: Math.max(0, Math.min(100, Math.round(parsed.score ?? 0))),
+      userAnswer,
+      verdictJa: parsed.verdictJa || 'しっかり意味が伝わる英文が作れています！',
+      betterExpression: parsed.betterExpression || targetEn,
+      tipJa: parsed.tipJa || '声に出して何度も繰り返すと、会話でとっさに出てくるようになります。',
+      usedAi: true,
+    };
+  }
+
+  // Offline evaluation using word similarity against targetEn
+  const evalResult = evaluatePronunciation(targetEn, userAnswer);
+  const verdictJa =
+    evalResult.score >= 85
+      ? '完璧に組み立てられました！このままシャドーイングで口に定着させましょう。'
+      : evalResult.score >= 60
+        ? '大事なキーワードがしっかり入っています！お手本と語順を比べてみましょう。'
+        : 'チャレンジ素晴らしいです！チャンク（語順ヒント）を見ながらもう一度組み立ててみましょう。';
+
+  return {
+    score: evalResult.score,
+    userAnswer,
+    verdictJa,
+    betterExpression: targetEn,
+    tipJa:
+      'Gemini APIキーを設定すると、お手本と違う表現でも「意味が通じる別解」をAIが柔軟に採点してくれます。',
+    usedAi: false,
+  };
+}

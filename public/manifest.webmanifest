@@ -1,0 +1,19 @@
+{
+  "name": "SpeakFlow — 英会話 & 発音トレーニング",
+  "short_name": "SpeakFlow",
+  "description": "英会話重視・発音改善のためのシャドーイング・瞬間英作文・ロールプレイアプリ",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f8fc",
+  "theme_color": "#4f46e5",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
