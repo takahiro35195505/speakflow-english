@@ -157,11 +157,22 @@ export interface VoiceCaptureSession {
   abort: () => void;
 }
 
+export interface VoiceCaptureOptions {
+  recordAudio?: boolean;
+  autoStopSilenceMs?: number;
+}
+
 export function startVoiceCapture(
   accent: AccentCode,
   callbacks: VoiceCaptureCallbacks,
-  recordAudio = true
+  recordAudioOrOptions: boolean | VoiceCaptureOptions = true
 ): VoiceCaptureSession {
+  const opts: VoiceCaptureOptions =
+    typeof recordAudioOrOptions === 'boolean'
+      ? { recordAudio: recordAudioOrOptions }
+      : recordAudioOrOptions;
+  const recordAudio = opts.recordAudio ?? true;
+  const autoStopSilenceMs = opts.autoStopSilenceMs ?? 0;
   const RecognitionCtor =
     window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!RecognitionCtor) {
@@ -188,8 +199,17 @@ export function startVoiceCapture(
   let finished = false;
   let aborted = false;
   let hadError = false;
+  let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearSilenceTimer = () => {
+    if (silenceTimer !== null) {
+      clearTimeout(silenceTimer);
+      silenceTimer = null;
+    }
+  };
 
   const cleanupMedia = () => {
+    clearSilenceTimer();
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
       try {
         mediaRecorder.stop();
@@ -222,6 +242,19 @@ export function startVoiceCapture(
       .join(' ')
       .trim();
     callbacks.onInterim(combined);
+
+    if (autoStopSilenceMs > 0 && combined.length > 0 && !finished && !aborted) {
+      clearSilenceTimer();
+      silenceTimer = setTimeout(() => {
+        if (!finished && !aborted) {
+          try {
+            recognition.stop();
+          } catch {
+            // ignore
+          }
+        }
+      }, autoStopSilenceMs);
+    }
   };
 
   recognition.onerror = (event) => {

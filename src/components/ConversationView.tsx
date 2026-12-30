@@ -13,7 +13,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { SCENES } from '../data/curriculum';
-import { sendRoleplayTurn } from '../services/aiTutor';
+import { fetchRoleplayCoaching, sendRoleplayReplyFast } from '../services/aiTutor';
 import {
   isSpeechRecognitionSupported,
   speakEnglish,
@@ -136,7 +136,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     setIsThinking(true);
 
     try {
-      const response = await sendRoleplayTurn({
+      // Stage 1: Get partner's reply as fast as possible and start speaking immediately
+      const reply = await sendRoleplayReplyFast({
         scene: activeScene,
         userText: text,
         turnIndex,
@@ -144,41 +145,70 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
         previousInteractionId: interactionId,
       });
 
-      setInteractionId(response.interactionId);
+      setInteractionId(reply.interactionId);
       setTurnIndex((prev) => prev + 1);
-      setSuggestions(response.suggestedReplies);
-      setScenarioDone(Boolean(response.isScenarioComplete));
+      setScenarioDone(Boolean(reply.isScenarioComplete));
       onRecordTurn();
 
-      // Attach feedback to the user's message and append AI reply
       const aiMsg: ChatMessage = {
         id: `ai-${Date.now()}`,
         role: 'ai',
-        text: response.replyEn,
-        translationJa: response.replyJa,
+        text: reply.replyEn,
+        translationJa: reply.replyJa,
         timestamp: Date.now(),
       };
 
       setMessages((prev) => [
-        ...prev.map((m) => (m.id === userMsgId ? { ...m, feedback: response.feedback } : m)),
+        ...prev.map((m) =>
+          m.id === userMsgId && reply.offlineFeedback
+            ? { ...m, feedback: reply.offlineFeedback }
+            : m
+        ),
         aiMsg,
       ]);
+      setIsThinking(false);
+
+      if (reply.offlineSuggestions) {
+        setSuggestions(reply.offlineSuggestions);
+      }
 
       if (settings.autoPlayAi) {
-        speakEnglish(response.replyEn, {
+        speakEnglish(reply.replyEn, {
           rate: settings.speechRate,
           accent: settings.accent,
           voiceName: settings.voiceName,
         });
       }
+
+      // Stage 2: Fetch coaching & next suggestions in the background without blocking conversation flow
+      if (reply.usedAi && settings.geminiApiKey.trim()) {
+        void fetchRoleplayCoaching({
+          scene: activeScene,
+          userText: text,
+          aiReplyEn: reply.replyEn,
+          apiKey: settings.geminiApiKey,
+        })
+          .then((coaching) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === userMsgId ? { ...m, feedback: coaching.feedback } : m
+              )
+            );
+            if (coaching.suggestedReplies.length > 0) {
+              setSuggestions(coaching.suggestedReplies);
+            }
+          })
+          .catch(() => {
+            // Keep conversation flowing smoothly even if coaching fails
+          });
+      }
     } catch (err) {
+      setIsThinking(false);
       setErrorMsg(
         err instanceof Error
           ? `AI応答エラー: ${err.message}（APIキーを確認するか、設定から空にすると内蔵シナリオで続けられます）`
           : '応答の取得に失敗しました。'
       );
-    } finally {
-      setIsThinking(false);
     }
   };
 
@@ -211,7 +241,10 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
           },
           onError: (msg) => setErrorMsg(msg),
         },
-        false
+        {
+          recordAudio: false,
+          autoStopSilenceMs: 1600,
+        }
       );
       captureRef.current = session;
     } catch (err) {
@@ -495,7 +528,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
           className="chat-input"
           placeholder={
             isRecording
-              ? '聞き取り中... 話し終わったら赤い停止ボタンをタップ'
+              ? '聞き取り中... 話し終わると自動で送信されます'
               : 'マイクで話すか、英語で入力してください...'
           }
           value={inputText}
