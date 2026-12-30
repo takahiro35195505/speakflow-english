@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Award,
   Bookmark,
+  BookOpen,
   Flame,
   MessageCircle,
   Play,
@@ -99,6 +100,16 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           <div>
             <span className="stat-label">英会話ターン数</span>
             <strong className="stat-num">{progress.completedRoleplays}回</strong>
+          </div>
+        </div>
+
+        <div className="stat-card">
+          <div className="stat-icon target">
+            <BookOpen size={20} />
+          </div>
+          <div>
+            <span className="stat-label">読了した読み物</span>
+            <strong className="stat-num">{progress.completedReadings.length}本</strong>
           </div>
         </div>
       </section>

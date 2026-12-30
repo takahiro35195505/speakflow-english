@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   AudioWaveform,
   BookMarked,
+  BookOpen,
   Flame,
   Languages,
   MessageSquareText,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ConversationView } from './components/ConversationView';
 import { CustomTrainerView } from './components/CustomTrainerView';
+import { ReadingView } from './components/ReadingView';
 import { ReviewView } from './components/ReviewView';
 import { SettingsModal } from './components/SettingsModal';
 import { ShadowingView } from './components/ShadowingView';
@@ -19,17 +21,26 @@ import {
   CustomPhraseItem,
   PhraseItem,
   ProgressState,
+  ReadingPassage,
+  ReadingPreferences,
   UserSettings,
 } from './types';
 import {
   loadCustomPhrases,
   loadProgress,
+  loadReadingPrefs,
+  loadSavedReadings,
   loadSettings,
+  markReadingCompletedOnce,
   recordPracticeAttempt,
   recordRoleplayTurn,
   saveCustomPhrases,
+  saveReadingPrefs,
+  saveSavedReadings,
   saveSettings,
   toggleBookmark,
+  toggleReadingBookmark,
+  toggleReadingCompleted,
 } from './utils/storage';
 
 export const App: React.FC = () => {
@@ -38,6 +49,12 @@ export const App: React.FC = () => {
   const [progress, setProgress] = useState<ProgressState>(() => loadProgress());
   const [customPhrases, setCustomPhrases] = useState<CustomPhraseItem[]>(() =>
     loadCustomPhrases()
+  );
+  const [readingPrefs, setReadingPrefs] = useState<ReadingPreferences>(() =>
+    loadReadingPrefs()
+  );
+  const [savedReadings, setSavedReadings] = useState<ReadingPassage[]>(() =>
+    loadSavedReadings()
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -58,6 +75,42 @@ export const App: React.FC = () => {
       saveSettings(next);
       return next;
     });
+  };
+
+  const handleUpdateReadingPrefs = (patch: Partial<ReadingPreferences>) => {
+    setReadingPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveReadingPrefs(next);
+      return next;
+    });
+  };
+
+  const handleAddReading = (passage: ReadingPassage) => {
+    setSavedReadings((prev) => {
+      const next = [passage, ...prev];
+      saveSavedReadings(next);
+      return next;
+    });
+  };
+
+  const handleDeleteReading = (id: string) => {
+    setSavedReadings((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      saveSavedReadings(next);
+      return next;
+    });
+  };
+
+  const handleToggleReadingCompleted = (id: string) => {
+    setProgress((prev) => toggleReadingCompleted(prev, id));
+  };
+
+  const handleMarkReadingCompletedOnce = (id: string) => {
+    setProgress((prev) => markReadingCompletedOnce(prev, id));
+  };
+
+  const handleToggleReadingBookmark = (id: string) => {
+    setProgress((prev) => toggleReadingBookmark(prev, id));
   };
 
   const handleRecordPractice = (phrase: PhraseItem, score: number) => {
@@ -151,6 +204,14 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
+              className={`nav-tab ${activeTab === 'reading' ? 'active' : ''}`}
+              onClick={() => setActiveTab('reading')}
+            >
+              <BookOpen size={16} />
+              <span>読み物</span>
+            </button>
+            <button
+              type="button"
               className={`nav-tab ${activeTab === 'custom' ? 'active' : ''}`}
               onClick={() => setActiveTab('custom')}
             >
@@ -199,9 +260,9 @@ export const App: React.FC = () => {
       </header>
 
       <main className="main-container">
-        {!speechSupported && (
+        {!speechSupported && activeTab !== 'reading' && (
           <div className="browser-warning">
-            お使いのブラウザは音声認識（Web Speech API）に非対応のため、録音チェックが利用できません。Google Chrome または Microsoft Edge での利用をおすすめします。
+            お使いのブラウザは音声認識（Web Speech API）に非対応のため、録音チェックが利用できません。Google Chrome または Microsoft Edge での利用をおすすめします。（「読み物」タブは音声認識なしでご利用いただけます）
           </div>
         )}
 
@@ -214,6 +275,24 @@ export const App: React.FC = () => {
             onUpdateSettings={handleUpdateSettings}
             onRecordPractice={handleRecordPractice}
             onToggleBookmark={handleToggleBookmark}
+          />
+        )}
+
+        {activeTab === 'reading' && (
+          <ReadingView
+            settings={settings}
+            progress={progress}
+            customPhrases={customPhrases}
+            prefs={readingPrefs}
+            savedReadings={savedReadings}
+            onUpdatePrefs={handleUpdateReadingPrefs}
+            onAddReading={handleAddReading}
+            onDeleteReading={handleDeleteReading}
+            onToggleReadingCompleted={handleToggleReadingCompleted}
+            onMarkReadingCompletedOnce={handleMarkReadingCompletedOnce}
+            onToggleReadingBookmark={handleToggleReadingBookmark}
+            onUpdateSettings={handleUpdateSettings}
+            onOpenSettings={() => setSettingsOpen(true)}
           />
         )}
 
@@ -257,6 +336,14 @@ export const App: React.FC = () => {
         >
           <AudioWaveform size={20} />
           <span>発音練習</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-tab ${activeTab === 'reading' ? 'active' : ''}`}
+          onClick={() => setActiveTab('reading')}
+        >
+          <BookOpen size={20} />
+          <span>読み物</span>
         </button>
         <button
           type="button"

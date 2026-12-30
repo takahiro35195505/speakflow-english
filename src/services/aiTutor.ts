@@ -2,10 +2,19 @@ import {
   ChatFeedback,
   CompositionEvalResult,
   CustomPhraseItem,
+  ReadingPassage,
+  ReadingPreferences,
+  ReadingTopicId,
   SceneInfo,
   SuggestedReply,
   ToneStyle,
 } from '../types';
+import {
+  BUILTIN_READINGS,
+  getStyleMeta,
+  getTopicMeta,
+  READING_DIFFICULTY_LABEL,
+} from '../data/readings';
 import { evaluatePronunciation } from '../utils/pronunciation';
 
 const FAST_MODEL = 'gemini-3.5-flash-lite';
@@ -756,5 +765,233 @@ export async function evaluateCompositionAttempt(params: {
     tipJa:
       'Gemini APIキーを設定すると、お手本と違う表現でも「意味が通じる別解」をAIが柔軟に採点してくれます。',
     usedAi: false,
+  };
+}
+
+const VALID_READING_TOPICS: ReadingTopicId[] = [
+  'daily',
+  'travel',
+  'work',
+  'tech',
+  'health',
+  'culture',
+  'food',
+  'growth',
+];
+
+const READING_GENERATION_SCHEMA = {
+  type: 'object',
+  properties: {
+    titleEn: {
+      type: 'string',
+      description: 'Short, engaging English title (3-7 words).',
+    },
+    titleJa: {
+      type: 'string',
+      description: 'Natural Japanese title matching titleEn.',
+    },
+    topic: {
+      type: 'string',
+      enum: VALID_READING_TOPICS,
+      description: 'The main topic ID chosen from the learner preferences.',
+    },
+    sentences: {
+      type: 'array',
+      description:
+        '4 to 6 natural English sentences whose combined character count (including spaces) is tightly around 400 characters (350-440 characters total, roughly 65-80 words). Each sentence has a natural Japanese translation.',
+      items: {
+        type: 'object',
+        properties: {
+          en: {
+            type: 'string',
+            description: 'One natural spoken/readable English sentence.',
+          },
+          ja: {
+            type: 'string',
+            description: 'Natural, idiomatic Japanese translation of this sentence.',
+          },
+        },
+        required: ['en', 'ja'],
+      },
+    },
+    keyExpressions: {
+      type: 'array',
+      description: '3 to 4 useful words or phrases from the passage for Japanese learners.',
+      items: {
+        type: 'object',
+        properties: {
+          word: { type: 'string' },
+          meaningJa: { type: 'string' },
+          noteJa: {
+            type: 'string',
+            description: 'Optional very short nuance or usage tip in Japanese.',
+          },
+        },
+        required: ['word', 'meaningJa'],
+      },
+    },
+    listeningTipJa: {
+      type: 'string',
+      description:
+        '1-2 concise Japanese sentences pointing out specific linking, weak forms, or rhythm points in this passage for listening practice.',
+    },
+    personalizationNoteJa: {
+      type: 'string',
+      description:
+        'Short Japanese summary (under 35 characters) explaining how this story matches the learner.',
+    },
+  },
+  required: [
+    'titleEn',
+    'titleJa',
+    'topic',
+    'sentences',
+    'keyExpressions',
+    'listeningTipJa',
+    'personalizationNoteJa',
+  ],
+};
+
+export async function generatePersonalizedReading(params: {
+  prefs: ReadingPreferences;
+  weakOrCustomPhrases?: string[];
+  excludeTitles?: string[];
+  excludeBuiltinIds?: string[];
+  apiKey?: string;
+}): Promise<{
+  passage: ReadingPassage;
+  isExistingBuiltin?: boolean;
+  fallbackNotice?: string;
+}> {
+  const { prefs, weakOrCustomPhrases = [], excludeTitles = [], excludeBuiltinIds = [], apiKey } =
+    params;
+  const trimmedKey = apiKey?.trim();
+  const preferredTopics =
+    prefs.topics.length > 0 ? prefs.topics : (['daily'] as ReadingTopicId[]);
+  const chosenTopic =
+    preferredTopics[Math.floor(Math.random() * preferredTopics.length)];
+
+  if (trimmedKey) {
+    const { GoogleGenAI } = await import('@google/genai');
+    const client = new GoogleGenAI({ apiKey: trimmedKey });
+
+    const levelGuide =
+      prefs.level === 'beginner'
+        ? 'CEFR A2 (beginner): simple everyday vocabulary, clear sentence structure, warm and encouraging tone.'
+        : prefs.level === 'elementary'
+          ? 'CEFR B1 (elementary/pre-intermediate): natural everyday expressions, practical phrasal verbs, smooth rhythm for listening.'
+          : 'CEFR B2 (intermediate): idiomatic phrasing, varied sentence rhythm, thoughtful mini-column tone suitable for listening.';
+
+    const styleMeta = getStyleMeta(prefs.style);
+    const topicMeta = getTopicMeta(chosenTopic);
+    const pickedPhrases =
+      prefs.includeWeakPhrases && weakOrCustomPhrases.length > 0
+        ? weakOrCustomPhrases.slice(0, 3)
+        : [];
+
+    const promptLines = [
+      `Write a personalized English reading & listening passage for a Japanese learner who is studying silently outdoors/commuting.`,
+      `Target length: VERY IMPORTANT — total combined English text across all sentences MUST be approximately 400 characters (between 360 and 435 characters including spaces, roughly 65 to 80 words, 4 to 5 sentences).`,
+      `Difficulty: ${levelGuide}`,
+      `Topic: ${topicMeta.labelEn} (topic id: "${chosenTopic}")`,
+      `Style: ${prefs.style} (${styleMeta.labelJa} - ${styleMeta.descriptionJa})`,
+      prefs.customInterest.trim()
+        ? `Learner's specific personal interests / theme request: "${prefs.customInterest.trim()}" — prioritize incorporating this naturally!`
+        : '',
+      pickedPhrases.length > 0
+        ? `Learner's recent study / weak expressions (optionally weave 1 natural phrase or vocabulary echo if it fits smoothly): ${pickedPhrases.join(' | ')}`
+        : '',
+      excludeTitles.length > 0
+        ? `Avoid repeating these recent titles/themes: ${excludeTitles.slice(0, 8).join(', ')}`
+        : '',
+      `Make the English sound great when read aloud by text-to-speech, and provide natural Japanese translations for each sentence.`,
+    ].filter(Boolean);
+
+    const interaction = await client.interactions.create({
+      model: FAST_MODEL,
+      store: false,
+      generation_config: FAST_CONFIG,
+      system_instruction:
+        'You are an expert English reading & listening content creator for Japanese learners. Create engaging, concise ~400-character English mini-readings with accurate sentence-by-sentence Japanese translations and practical listening tips.',
+      input: promptLines.join('\n'),
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: READING_GENERATION_SCHEMA,
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text ?? '{}') as {
+      titleEn: string;
+      titleJa: string;
+      topic: ReadingTopicId;
+      sentences: { en: string; ja: string }[];
+      keyExpressions: { word: string; meaningJa: string; noteJa?: string }[];
+      listeningTipJa: string;
+      personalizationNoteJa: string;
+    };
+
+    const safeTopic = VALID_READING_TOPICS.includes(parsed.topic)
+      ? parsed.topic
+      : chosenTopic;
+    const validSentences = Array.isArray(parsed.sentences)
+      ? parsed.sentences
+          .filter((s) => s && typeof s.en === 'string' && s.en.trim().length > 0)
+          .map((s) => ({ en: s.en.trim(), ja: (s.ja ?? '').trim() }))
+      : [];
+
+    if (validSentences.length === 0) {
+      throw new Error('生成された英文が空でした。もう一度お試しください。');
+    }
+
+    const passage: ReadingPassage = {
+      id: `ai-read-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      titleEn: parsed.titleEn?.trim() || 'A Short Story for Today',
+      titleJa: parsed.titleJa?.trim() || '今日のミニ読み物',
+      topic: safeTopic,
+      level: prefs.level,
+      style: prefs.style,
+      sentences: validSentences,
+      keyExpressions: Array.isArray(parsed.keyExpressions)
+        ? parsed.keyExpressions.slice(0, 4)
+        : [],
+      listeningTipJa:
+        parsed.listeningTipJa?.trim() ||
+        'まずは英文を隠して音声だけ聴き、全体のリズムをつかんでから英文と和訳を確認してみましょう。',
+      createdAt: Date.now(),
+      isCustom: true,
+      usedAi: true,
+      personalizationNoteJa:
+        parsed.personalizationNoteJa?.trim() ||
+        `${READING_DIFFICULTY_LABEL[prefs.level]} · ${getTopicMeta(safeTopic).labelJa}`,
+    };
+
+    return { passage };
+  }
+
+  // Offline / no-API-key fallback: recommend the best-matching built-in passage
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const scored = BUILTIN_READINGS.map((p) => {
+    let score = 0;
+    if (p.level === prefs.level) score += 4;
+    if (preferredTopics.includes(p.topic)) score += 5;
+    if (p.style === prefs.style) score += 2;
+    if (!excludeBuiltinIds.includes(p.id)) score += 6;
+    if (prefs.customInterest.trim()) {
+      const kw = prefs.customInterest.trim().toLowerCase();
+      const hay = `${p.titleEn} ${p.titleJa} ${p.sentences.map((s) => `${s.en} ${s.ja}`).join(' ')}`.toLowerCase();
+      if (kw.split(/[\s、,・]+/).some((w) => w.length >= 2 && hay.includes(w))) {
+        score += 5;
+      }
+    }
+    return { p, score };
+  }).sort((a, b) => b.score - a.score);
+
+  const picked = scored[0]?.p ?? BUILTIN_READINGS[0];
+  return {
+    passage: picked,
+    isExistingBuiltin: true,
+    fallbackNotice:
+      'あなたの設定（レベル・興味テーマ）に一番近い内蔵読み物をピックアップしました。設定画面で Gemini APIキーを登録すると、好きなテーマや苦手な表現に合わせたオリジナルの400文字英文を何度でもAI生成できます！',
   };
 }

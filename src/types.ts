@@ -129,8 +129,57 @@ export interface ProgressState {
   bookmarks: string[];
   logs: PracticeLog[];
   completedRoleplays: number;
+  completedReadings: string[];
+  bookmarkedReadings: string[];
   streakDays: number;
   lastActiveDate: string | null;
 }
 
-export type AppTab = 'shadowing' | 'custom' | 'conversation' | 'review';
+export type ReadingTopicId =
+  | 'daily'
+  | 'travel'
+  | 'work'
+  | 'tech'
+  | 'health'
+  | 'culture'
+  | 'food'
+  | 'growth';
+
+export type ReadingStyle = 'essay' | 'story' | 'article' | 'diary';
+
+export interface ReadingSentence {
+  en: string;
+  ja: string;
+}
+
+export interface ReadingVocab {
+  word: string;
+  meaningJa: string;
+  noteJa?: string;
+}
+
+export interface ReadingPassage {
+  id: string;
+  titleEn: string;
+  titleJa: string;
+  topic: ReadingTopicId;
+  level: Difficulty;
+  style: ReadingStyle;
+  sentences: ReadingSentence[];
+  keyExpressions: ReadingVocab[];
+  listeningTipJa: string;
+  createdAt: number;
+  isCustom: boolean;
+  usedAi: boolean;
+  personalizationNoteJa?: string;
+}
+
+export interface ReadingPreferences {
+  level: Difficulty;
+  topics: ReadingTopicId[];
+  style: ReadingStyle;
+  customInterest: string;
+  includeWeakPhrases: boolean;
+}
+
+export type AppTab = 'shadowing' | 'reading' | 'custom' | 'conversation' | 'review';

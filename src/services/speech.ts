@@ -113,7 +113,12 @@ export interface SpeakOptions {
   onError?: () => void;
 }
 
+let playbackToken = 0;
+const activeUtterances = new Set<SpeechSynthesisUtterance>();
+
 export function stopSpeaking(): void {
+  playbackToken += 1;
+  activeUtterances.clear();
   if (
     isSpeechSynthesisSupported() &&
     (window.speechSynthesis.speaking || window.speechSynthesis.pending)
@@ -128,6 +133,7 @@ export function speakEnglish(text: string, options: SpeakOptions = {}): void {
     return;
   }
   stopSpeaking();
+  const token = playbackToken;
   const utterance = new SpeechSynthesisUtterance(text);
   const accent = options.accent ?? 'en-US';
   utterance.lang = accent;
@@ -139,11 +145,118 @@ export function speakEnglish(text: string, options: SpeakOptions = {}): void {
     utterance.voice = voice;
   }
 
-  utterance.onstart = () => options.onStart?.();
-  utterance.onend = () => options.onEnd?.();
-  utterance.onerror = () => options.onError?.();
+  activeUtterances.add(utterance);
+  utterance.onstart = () => {
+    if (token !== playbackToken) return;
+    options.onStart?.();
+  };
+  utterance.onend = () => {
+    activeUtterances.delete(utterance);
+    if (token !== playbackToken) return;
+    options.onEnd?.();
+  };
+  utterance.onerror = () => {
+    activeUtterances.delete(utterance);
+    if (token !== playbackToken) return;
+    options.onError?.();
+  };
 
   window.speechSynthesis.speak(utterance);
+}
+
+export interface SpeakSequenceOptions {
+  rate?: number;
+  accent?: AccentCode;
+  voiceName?: string;
+  startIndex?: number;
+  loop?: boolean;
+  onSentenceStart?: (index: number) => void;
+  onComplete?: () => void;
+  onError?: () => void;
+}
+
+export interface SpeechPlaybackController {
+  stop: () => void;
+}
+
+/**
+ * Plays an array of English sentences sequentially with sentence-level callbacks.
+ * Splitting by sentence prevents browser long-utterance stalls and enables live
+ * sentence highlighting & tap-to-jump listening.
+ */
+export function speakSentences(
+  sentences: string[],
+  options: SpeakSequenceOptions = {}
+): SpeechPlaybackController {
+  if (!isSpeechSynthesisSupported() || sentences.length === 0) {
+    options.onComplete?.();
+    return { stop: () => {} };
+  }
+
+  stopSpeaking();
+  const token = playbackToken;
+  const accent = options.accent ?? 'en-US';
+  const rate = options.rate ?? 0.95;
+  const voice = pickBestVoice(accent, options.voiceName);
+  const startAt = Math.max(0, Math.min(options.startIndex ?? 0, sentences.length - 1));
+
+  const playIndex = (index: number) => {
+    if (token !== playbackToken) return;
+    if (index >= sentences.length) {
+      if (options.loop) {
+        playIndex(0);
+        return;
+      }
+      options.onComplete?.();
+      return;
+    }
+
+    const text = sentences[index]?.trim();
+    if (!text) {
+      playIndex(index + 1);
+      return;
+    }
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = accent;
+    utterance.rate = rate;
+    utterance.pitch = 1.0;
+    if (voice) {
+      utterance.voice = voice;
+    }
+
+    activeUtterances.add(utterance);
+    utterance.onstart = () => {
+      if (token !== playbackToken) return;
+      options.onSentenceStart?.(index);
+    };
+    utterance.onend = () => {
+      activeUtterances.delete(utterance);
+      if (token !== playbackToken) return;
+      playIndex(index + 1);
+    };
+    utterance.onerror = (event) => {
+      activeUtterances.delete(utterance);
+      if (token !== playbackToken) return;
+      // Ignore intentional cancellation errors
+      if (event.error === 'canceled' || event.error === 'interrupted') return;
+      options.onError?.();
+    };
+
+    // Fire immediately inside the gesture for the first sentence
+    options.onSentenceStart?.(index);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  playIndex(startAt);
+
+  return {
+    stop: () => {
+      if (token === playbackToken) {
+        stopSpeaking();
+      }
+    },
+  };
 }
 
 export interface VoiceCaptureCallbacks {
