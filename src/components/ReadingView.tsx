@@ -10,9 +10,15 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
+  HardDrive,
   Headphones,
+  Loader2,
+  Lock,
+  Pause,
   Play,
   Repeat,
+  RotateCcw,
+  RotateCw,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -22,6 +28,7 @@ import {
 import { PHRASES } from '../data/curriculum';
 import {
   BUILTIN_READINGS,
+  getPassageFullEnglish,
   getPassageStats,
   getStyleMeta,
   getTopicMeta,
@@ -29,7 +36,18 @@ import {
   READING_STYLES,
   READING_TOPICS,
 } from '../data/readings';
-import { generatePersonalizedReading } from '../services/aiTutor';
+import {
+  generatePersonalizedReading,
+  synthesizeReadingAudio,
+} from '../services/aiTutor';
+import {
+  estimateSentenceIndex,
+  formatAudioTime,
+  getSilentWavDataUrl,
+  setMediaSessionHandlers,
+  updateMediaSessionMetadata,
+  updateMediaSessionPlayback,
+} from '../services/backgroundAudio';
 import {
   speakEnglish,
   speakSentences,
@@ -46,6 +64,12 @@ import {
   ReadingTopicId,
   UserSettings,
 } from '../types';
+import {
+  buildReadingAudioCacheKey,
+  deleteCachedAudioForPassage,
+  getCachedAudioBlob,
+  saveCachedAudioBlob,
+} from '../utils/audioCache';
 
 interface ReadingViewProps {
   settings: UserSettings;
@@ -94,15 +118,30 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
   const [loopListening, setLoopListening] = useState(false);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('recommended');
 
-  // Audio playback state
+  // Audio playback state (supports both HTML <audio> Gemini TTS and Web Speech fallback)
   const [isPlayingFull, setIsPlayingFull] = useState(false);
+  const [isPausedAudio, setIsPausedAudio] = useState(false);
+  const [isSynthesizingAudio, setIsSynthesizingAudio] = useState(false);
+  const [isAudioCached, setIsAudioCached] = useState(false);
+  const [isUsingBackgroundAudio, setIsUsingBackgroundAudio] = useState(false);
+  const [audioCurrentTime, setAudioCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
   const [activeSentenceIdx, setActiveSentenceIdx] = useState<number | null>(null);
   const [playingVocab, setPlayingVocab] = useState<string | null>(null);
   const [justFinishedListening, setJustFinishedListening] = useState(false);
 
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const cachedObjectUrlRef = useRef<string | null>(null);
+  const cachedUrlKeyRef = useRef<string | null>(null);
+  const synthesisGenRef = useRef(0);
+  const isSilentUnlockRef = useRef(false);
+  const autoPlayAfterSwitchRef = useRef(false);
+
   const controllerRef = useRef<SpeechPlaybackController | null>(null);
   const loopRef = useRef(loopListening);
   loopRef.current = loopListening;
+  const rateRef = useRef(settings.speechRate);
+  rateRef.current = settings.speechRate;
 
   const hasApiKey = Boolean(settings.geminiApiKey.trim());
 
@@ -152,11 +191,31 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
     filteredPassages[0] ??
     BUILTIN_READINGS[0];
 
+  const activePassageRef = useRef(activePassage);
+  activePassageRef.current = activePassage;
+
   const stats = useMemo(() => getPassageStats(activePassage), [activePassage]);
   const topicMeta = getTopicMeta(activePassage.topic);
   const styleMeta = getStyleMeta(activePassage.style);
   const isCompleted = progress.completedReadings.includes(activePassage.id);
   const isBookmarked = progress.bookmarkedReadings.includes(activePassage.id);
+
+  // Prev / Next navigation within current filtered list
+  const navList = filteredPassages.length > 0 ? filteredPassages : allPassages;
+  const currentNavIdx = navList.findIndex((p) => p.id === activePassage.id);
+
+  const navigateRelative = (delta: number, autoPlay = false) => {
+    if (navList.length <= 1) return;
+    const nextIdx =
+      currentNavIdx < 0
+        ? 0
+        : (currentNavIdx + delta + navList.length) % navList.length;
+    autoPlayAfterSwitchRef.current = autoPlay;
+    setSelectedId(navList[nextIdx].id);
+  };
+
+  const navigateRef = useRef(navigateRelative);
+  navigateRef.current = navigateRelative;
 
   // Gather weak/bookmarked/custom phrases for AI personalization
   const personalPhrases = useMemo(() => {
@@ -181,32 +240,204 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
     return collected;
   }, [customPhrases, progress.bookmarks, progress.bestScores]);
 
+  const revokeCachedUrl = () => {
+    if (cachedObjectUrlRef.current) {
+      URL.revokeObjectURL(cachedObjectUrlRef.current);
+      cachedObjectUrlRef.current = null;
+      cachedUrlKeyRef.current = null;
+    }
+  };
+
+  const stopAudioElement = () => {
+    synthesisGenRef.current += 1;
+    isSilentUnlockRef.current = false;
+    const el = audioElRef.current;
+    if (el) {
+      el.pause();
+      try {
+        el.currentTime = 0;
+      } catch {
+        // ignore if media not loaded yet
+      }
+    }
+    setIsSynthesizingAudio(false);
+    setIsPausedAudio(false);
+    setAudioCurrentTime(0);
+    updateMediaSessionPlayback('none');
+  };
+
   const stopPlayback = () => {
     controllerRef.current?.stop();
     controllerRef.current = null;
     stopSpeaking();
+    stopAudioElement();
     setIsPlayingFull(false);
+    setIsUsingBackgroundAudio(false);
     setActiveSentenceIdx(null);
     setPlayingVocab(null);
   };
 
+  // Cleanup on unmount
   useEffect(() => {
     return () => {
       stopPlayback();
+      revokeCachedUrl();
+      setMediaSessionHandlers(null);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Sync loop and playbackRate live onto the <audio> element
   useEffect(() => {
+    const el = audioElRef.current;
+    if (el && !isSilentUnlockRef.current) {
+      el.loop = loopListening;
+    }
+  }, [loopListening]);
+
+  useEffect(() => {
+    const el = audioElRef.current;
+    if (el && !isSilentUnlockRef.current) {
+      el.playbackRate = settings.speechRate;
+      if (isUsingBackgroundAudio && !el.paused) {
+        updateMediaSessionPlayback('playing', {
+          duration: el.duration,
+          currentTime: el.currentTime,
+          playbackRate: settings.speechRate,
+        });
+      }
+    }
+  }, [settings.speechRate, isUsingBackgroundAudio]);
+
+  // Pre-warm IndexedDB audio cache whenever passage or accent changes
+  useEffect(() => {
+    const shouldAutoPlay = autoPlayAfterSwitchRef.current;
+    autoPlayAfterSwitchRef.current = false;
+
     stopPlayback();
     setJustFinishedListening(false);
     setErrorMsg(null);
-  }, [activePassage.id]);
+    setAudioDuration(0);
+    setIsAudioCached(false);
+    revokeCachedUrl();
 
-  const handlePlayFull = (startIndex = 0) => {
-    setErrorMsg(null);
-    setJustFinishedListening(false);
-    setPlayingVocab(null);
+    const cacheKey = buildReadingAudioCacheKey(activePassage.id, settings.accent);
+    let cancelled = false;
+
+    (async () => {
+      const blob = await getCachedAudioBlob(cacheKey);
+      if (cancelled) return;
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        cachedObjectUrlRef.current = url;
+        cachedUrlKeyRef.current = cacheKey;
+        setIsAudioCached(true);
+        const el = audioElRef.current;
+        if (el) {
+          el.src = url;
+          el.load();
+        }
+        if (shouldAutoPlay) {
+          startBackgroundAudioPlayback(url, activePassage);
+        }
+      } else if (shouldAutoPlay && hasApiKey) {
+        handlePlayFull(0);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePassage.id, settings.accent]);
+
+  const registerLockScreenControls = (passage: ReadingPassage) => {
+    updateMediaSessionMetadata(passage);
+    setMediaSessionHandlers({
+      onPlay: () => {
+        const el = audioElRef.current;
+        if (el && el.src && !isSilentUnlockRef.current) {
+          el.playbackRate = rateRef.current;
+          el.loop = loopRef.current;
+          el.play().catch(() => {});
+        }
+      },
+      onPause: () => {
+        audioElRef.current?.pause();
+      },
+      onStop: () => {
+        stopPlayback();
+      },
+      onPrev: () => {
+        navigateRef.current(-1, true);
+      },
+      onNext: () => {
+        navigateRef.current(1, true);
+      },
+      onSeekBackward: () => {
+        const el = audioElRef.current;
+        if (el && Number.isFinite(el.duration)) {
+          el.currentTime = Math.max(0, el.currentTime - 5);
+        }
+      },
+      onSeekForward: () => {
+        const el = audioElRef.current;
+        if (el && Number.isFinite(el.duration)) {
+          el.currentTime = Math.min(el.duration, el.currentTime + 5);
+        }
+      },
+      onSeekTo: (time) => {
+        const el = audioElRef.current;
+        if (el && Number.isFinite(el.duration)) {
+          el.currentTime = Math.max(0, Math.min(time, el.duration));
+        }
+      },
+    });
+  };
+
+  const startBackgroundAudioPlayback = async (
+    url: string,
+    passage: ReadingPassage,
+    startTimeSeconds?: number
+  ) => {
+    const el = audioElRef.current;
+    if (!el) return;
+
+    isSilentUnlockRef.current = false;
+    if (el.src !== url) {
+      el.src = url;
+    }
+    el.loop = loopRef.current;
+    el.playbackRate = rateRef.current;
+    if (typeof startTimeSeconds === 'number') {
+      el.currentTime = startTimeSeconds;
+    }
+
+    registerLockScreenControls(passage);
+    setIsUsingBackgroundAudio(true);
+    setIsPausedAudio(false);
+
+    try {
+      await el.play();
+      setIsPlayingFull(true);
+      updateMediaSessionPlayback('playing', {
+        duration: el.duration || 0,
+        currentTime: el.currentTime || 0,
+        playbackRate: el.playbackRate,
+      });
+    } catch {
+      setIsPlayingFull(false);
+      setIsPausedAudio(true);
+      setErrorMsg(
+        '音声の再生がブロックされました。もう一度「英語で聴く」ボタンを押してみてください。'
+      );
+    }
+  };
+
+  const startBrowserSpeechFallback = (startIndex = 0) => {
     const lines = activePassage.sentences.map((s) => s.en);
+    setIsUsingBackgroundAudio(false);
+    setIsPausedAudio(false);
     setIsPlayingFull(true);
 
     controllerRef.current = speakSentences(lines, {
@@ -235,19 +466,158 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
     });
   };
 
-  const handleTogglePlayFull = () => {
-    if (isPlayingFull) {
-      stopPlayback();
-    } else {
-      handlePlayFull(0);
+  const handlePlayFull = async (startIndex = 0) => {
+    setErrorMsg(null);
+    setJustFinishedListening(false);
+    setPlayingVocab(null);
+    controllerRef.current?.stop();
+    controllerRef.current = null;
+    stopSpeaking();
+
+    const cacheKey = buildReadingAudioCacheKey(activePassage.id, settings.accent);
+
+    // 1. If real WAV audio is already cached in memory, play synchronously (best for iOS Safari)
+    if (cachedObjectUrlRef.current && cachedUrlKeyRef.current === cacheKey) {
+      await startBackgroundAudioPlayback(
+        cachedObjectUrlRef.current,
+        activePassage,
+        startIndex === 0 ? 0 : undefined
+      );
+      return;
     }
+
+    // 2. If Gemini API key is configured, synthesize real WAV audio for screen-off playback
+    if (hasApiKey) {
+      const genToken = ++synthesisGenRef.current;
+      const el = audioElRef.current;
+
+      // Synchronously unlock the <audio> element inside the tap gesture for iOS Safari
+      if (el) {
+        isSilentUnlockRef.current = true;
+        el.src = getSilentWavDataUrl();
+        el.loop = true;
+        el.play().catch(() => {});
+      }
+
+      setIsSynthesizingAudio(true);
+      setIsUsingBackgroundAudio(true);
+
+      try {
+        const blob = await synthesizeReadingAudio({
+          text: getPassageFullEnglish(activePassage),
+          accent: settings.accent,
+          apiKey: settings.geminiApiKey,
+        });
+
+        if (genToken !== synthesisGenRef.current) {
+          return; // User cancelled or switched passages
+        }
+
+        // Persist in IndexedDB for instant offline / repeat playback
+        saveCachedAudioBlob(cacheKey, blob).catch(() => {});
+
+        revokeCachedUrl();
+        const url = URL.createObjectURL(blob);
+        cachedObjectUrlRef.current = url;
+        cachedUrlKeyRef.current = cacheKey;
+        setIsAudioCached(true);
+        setIsSynthesizingAudio(false);
+
+        await startBackgroundAudioPlayback(url, activePassage, 0);
+        return;
+      } catch (err) {
+        if (genToken !== synthesisGenRef.current) return;
+        stopAudioElement();
+        setNotice(
+          err instanceof Error
+            ? `AI音声の生成に失敗したためブラウザ標準音声で再生しました (${err.message})`
+            : 'AI音声の生成に失敗したためブラウザ標準音声で再生しました。'
+        );
+        startBrowserSpeechFallback(startIndex);
+        return;
+      }
+    }
+
+    // 3. No API key: use browser Web Speech API
+    startBrowserSpeechFallback(startIndex);
+  };
+
+  const handleTogglePlayPause = () => {
+    if (isSynthesizingAudio) {
+      stopPlayback();
+      return;
+    }
+
+    const el = audioElRef.current;
+    // Pause / Resume for HTML <audio> mode
+    if (isUsingBackgroundAudio && el && el.src && !isSilentUnlockRef.current) {
+      if (isPlayingFull) {
+        el.pause();
+        return;
+      }
+      if (isPausedAudio) {
+        el.playbackRate = settings.speechRate;
+        el.loop = loopListening;
+        registerLockScreenControls(activePassage);
+        el.play().catch(() => {});
+        return;
+      }
+    }
+
+    // Stop for Web Speech mode
+    if (isPlayingFull && !isUsingBackgroundAudio) {
+      stopPlayback();
+      return;
+    }
+
+    handlePlayFull(0);
+  };
+
+  const handleSeekBy = (deltaSeconds: number) => {
+    const el = audioElRef.current;
+    if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    const next = Math.max(0, Math.min(el.duration, el.currentTime + deltaSeconds));
+    el.currentTime = next;
+    setAudioCurrentTime(next);
+  };
+
+  const handleSeekToRatio = (nextTime: number) => {
+    const el = audioElRef.current;
+    if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    const clamped = Math.max(0, Math.min(el.duration, nextTime));
+    el.currentTime = clamped;
+    setAudioCurrentTime(clamped);
   };
 
   const handlePlaySingleSentence = (idx: number) => {
     const sentence = activePassage.sentences[idx];
     if (!sentence) return;
 
-    // If user taps the currently active sentence during single playback, stop it
+    // If AI <audio> is loaded with valid duration, seek straight to that sentence
+    const el = audioElRef.current;
+    if (
+      isUsingBackgroundAudio &&
+      el &&
+      !isSilentUnlockRef.current &&
+      Number.isFinite(el.duration) &&
+      el.duration > 0
+    ) {
+      const weights = activePassage.sentences.map((s) => Math.max(1, s.en.trim().length + 8));
+      const total = weights.reduce((a, b) => a + b, 0);
+      const before = weights.slice(0, idx).reduce((a, b) => a + b, 0);
+      const targetTime = (before / total) * el.duration;
+      el.currentTime = targetTime;
+      setAudioCurrentTime(targetTime);
+      setActiveSentenceIdx(idx);
+      if (el.paused) {
+        el.playbackRate = settings.speechRate;
+        el.loop = loopListening;
+        el.play().catch(() => {});
+      }
+      return;
+    }
+
+    // Otherwise speak just that single sentence immediately via Web Speech
     if (!isPlayingFull && activeSentenceIdx === idx) {
       stopPlayback();
       return;
@@ -323,28 +693,78 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
     }
   };
 
-  // Prev / Next navigation within current filtered list (or allPassages fallback)
-  const navList = filteredPassages.length > 0 ? filteredPassages : allPassages;
-  const currentNavIdx = navList.findIndex((p) => p.id === activePassage.id);
-  const handlePrev = () => {
-    if (navList.length <= 1) return;
-    const prevIdx = currentNavIdx <= 0 ? navList.length - 1 : currentNavIdx - 1;
-    setSelectedId(navList[prevIdx].id);
-  };
-  const handleNext = () => {
-    if (navList.length <= 1) return;
-    const nextIdx = currentNavIdx < 0 || currentNavIdx >= navList.length - 1 ? 0 : currentNavIdx + 1;
-    setSelectedId(navList[nextIdx].id);
-  };
-
   const selectedTopicLabels = prefs.topics
     .map((id) => getTopicMeta(id).labelJa)
     .slice(0, 2)
     .join('・');
   const extraTopicCount = Math.max(0, prefs.topics.length - 2);
 
+  const showAudioProgressBar =
+    isUsingBackgroundAudio && audioDuration > 0 && !isSynthesizingAudio;
+
   return (
     <div className="view-stack">
+      {/* Persistent HTML <audio> element for screen-off background playback & Media Session */}
+      <audio
+        ref={audioElRef}
+        preload="auto"
+        playsInline
+        onLoadedMetadata={(e) => {
+          if (isSilentUnlockRef.current) return;
+          const dur = e.currentTarget.duration;
+          if (Number.isFinite(dur) && dur > 0) {
+            setAudioDuration(dur);
+          }
+        }}
+        onPlay={(e) => {
+          if (isSilentUnlockRef.current) return;
+          setIsPlayingFull(true);
+          setIsPausedAudio(false);
+          updateMediaSessionPlayback('playing', {
+            duration: e.currentTarget.duration || 0,
+            currentTime: e.currentTarget.currentTime || 0,
+            playbackRate: e.currentTarget.playbackRate,
+          });
+        }}
+        onPause={(e) => {
+          if (isSilentUnlockRef.current) return;
+          setIsPlayingFull(false);
+          if (!e.currentTarget.ended && e.currentTarget.currentTime > 0) {
+            setIsPausedAudio(true);
+            updateMediaSessionPlayback('paused', {
+              duration: e.currentTarget.duration || 0,
+              currentTime: e.currentTarget.currentTime || 0,
+              playbackRate: e.currentTarget.playbackRate,
+            });
+          } else {
+            setIsPausedAudio(false);
+            updateMediaSessionPlayback('none');
+          }
+        }}
+        onTimeUpdate={(e) => {
+          if (isSilentUnlockRef.current) return;
+          const cur = e.currentTarget.currentTime;
+          const dur = e.currentTarget.duration;
+          setAudioCurrentTime(cur);
+          if (Number.isFinite(dur) && dur > 0) {
+            setAudioDuration(dur);
+            setActiveSentenceIdx(
+              estimateSentenceIndex(activePassageRef.current.sentences, cur, dur)
+            );
+          }
+        }}
+        onEnded={() => {
+          if (isSilentUnlockRef.current) return;
+          setIsPlayingFull(false);
+          setIsPausedAudio(false);
+          setActiveSentenceIdx(null);
+          setAudioCurrentTime(0);
+          updateMediaSessionPlayback('none');
+          onMarkReadingCompletedOnce(activePassageRef.current.id);
+          setJustFinishedListening(true);
+        }}
+      />
+
       {/* Personalization Banner & Collapsible Settings */}
       <section className="card reading-profile-card">
         <div className="reading-profile-top">
@@ -489,7 +909,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
             {!hasApiKey && (
               <div className="inline-alert info reading-api-hint">
                 <span>
-                  現在は厳選された内蔵ライブラリ（12記事）から好みに合わせて提案します。設定で Gemini APIキーを登録すると、自由な話題で毎回オリジナルの約400文字英文をAI生成できます。
+                  現在は厳選された内蔵ライブラリ（12記事）から好みに合わせて提案します。設定で Gemini APIキーを登録すると、自由な話題でのオリジナル読み物生成や、スマホ画面オフでのAI音声再生も有効になります。
                 </span>
                 <button
                   type="button"
@@ -557,6 +977,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
                   const nextId =
                     allPassages.find((p) => p.id !== activePassage.id)?.id ??
                     BUILTIN_READINGS[0].id;
+                  deleteCachedAudioForPassage(activePassage.id).catch(() => {});
                   onDeleteReading(activePassage.id);
                   setSelectedId(nextId);
                 }}
@@ -580,52 +1001,154 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
           )}
         </div>
 
-        {/* Audio Player Bar */}
-        <div className="reading-audio-bar">
-          <button
-            type="button"
-            className={`btn ${isPlayingFull ? 'btn-danger-soft' : 'btn-primary'} reading-play-btn`}
-            onClick={handleTogglePlayFull}
-          >
-            {isPlayingFull ? <Square size={16} /> : <Play size={16} />}
-            <span>
-              {isPlayingFull
-                ? `再生中 (${(activeSentenceIdx ?? 0) + 1}/${activePassage.sentences.length}) · 停止`
-                : '全文を英語で聴く'}
-            </span>
-          </button>
-
-          <div className="reading-audio-tools">
-            <button
-              type="button"
-              className={`chip-toggle ${loopListening ? 'on accent' : ''}`}
-              onClick={() => setLoopListening((v) => !v)}
-              title="最後まで聴いたら最初から繰り返し再生します"
-            >
-              <Repeat size={14} />
-              <span>リピート{loopListening ? 'ON' : ''}</span>
-            </button>
-
-            <label className="speed-inline reading-speed">
-              <span>速度</span>
-              <select
-                value={settings.speechRate}
-                onChange={(e) => {
-                  const nextRate = parseFloat(e.target.value);
-                  onUpdateSettings({ speechRate: nextRate });
-                  if (isPlayingFull) {
-                    stopPlayback();
-                  }
-                }}
-              >
-                <option value={0.75}>0.75x ゆっくり</option>
-                <option value={0.85}>0.85x やや遅め</option>
-                <option value={0.95}>0.95x 標準</option>
-                <option value={1.05}>1.05x 自然</option>
-                <option value={1.15}>1.15x 速め</option>
-              </select>
-            </label>
+        {/* Audio Player Dock (Screen-off capable with Gemini TTS + Media Session) */}
+        <div className="reading-audio-panel">
+          <div className="reading-audio-status-row">
+            {hasApiKey || isAudioCached ? (
+              <span className="bg-audio-badge ready">
+                <Lock size={12} />
+                <span>画面オフ・ロック画面再生対応（AI音声）</span>
+              </span>
+            ) : (
+              <span className="bg-audio-badge browser">
+                <Volume2 size={12} />
+                <span>ブラウザ音声（画面オフ再生はAPIキー設定で有効）</span>
+                <button
+                  type="button"
+                  className="inline-link-btn"
+                  onClick={onOpenSettings}
+                >
+                  設定する
+                </button>
+              </span>
+            )}
+            {isAudioCached && (
+              <span className="cache-ready-badge" title="端末内に音声キャッシュ済みのため通信なしで即再生できます">
+                <HardDrive size={12} />
+                <span>端末保存済</span>
+              </span>
+            )}
           </div>
+
+          <div className="reading-audio-bar">
+            <div className="reading-play-group">
+              <button
+                type="button"
+                className={`btn ${
+                  isSynthesizingAudio
+                    ? 'btn-secondary'
+                    : isPlayingFull
+                      ? 'btn-danger-soft'
+                      : 'btn-primary'
+                } reading-play-btn`}
+                onClick={handleTogglePlayPause}
+              >
+                {isSynthesizingAudio ? (
+                  <Loader2 size={16} className="spin-icon" />
+                ) : isPlayingFull ? (
+                  isUsingBackgroundAudio ? (
+                    <Pause size={16} />
+                  ) : (
+                    <Square size={16} />
+                  )
+                ) : (
+                  <Play size={16} />
+                )}
+                <span>
+                  {isSynthesizingAudio
+                    ? 'AI音声を準備中...'
+                    : isPlayingFull
+                      ? isUsingBackgroundAudio
+                        ? '一時停止'
+                        : `再生中 (${(activeSentenceIdx ?? 0) + 1}/${activePassage.sentences.length}) · 停止`
+                      : isPausedAudio
+                        ? '続きから再生'
+                        : '全文を英語で聴く'}
+                </span>
+              </button>
+
+              {(isPlayingFull || isPausedAudio) && isUsingBackgroundAudio && (
+                <button
+                  type="button"
+                  className="icon-circle"
+                  onClick={stopPlayback}
+                  title="最初に戻して停止"
+                  aria-label="最初に戻して停止"
+                >
+                  <Square size={14} />
+                </button>
+              )}
+            </div>
+
+            <div className="reading-audio-tools">
+              <button
+                type="button"
+                className={`chip-toggle ${loopListening ? 'on accent' : ''}`}
+                onClick={() => setLoopListening((v) => !v)}
+                title="最後まで聴いたら最初から繰り返し再生します（画面オフでも継続）"
+              >
+                <Repeat size={14} />
+                <span>リピート{loopListening ? 'ON' : ''}</span>
+              </button>
+
+              <label className="speed-inline reading-speed">
+                <span>速度</span>
+                <select
+                  value={settings.speechRate}
+                  onChange={(e) => {
+                    const nextRate = parseFloat(e.target.value);
+                    onUpdateSettings({ speechRate: nextRate });
+                    if (isPlayingFull && !isUsingBackgroundAudio) {
+                      stopPlayback();
+                    }
+                  }}
+                >
+                  <option value={0.75}>0.75x ゆっくり</option>
+                  <option value={0.85}>0.85x やや遅め</option>
+                  <option value={0.95}>0.95x 標準</option>
+                  <option value={1.05}>1.05x 自然</option>
+                  <option value={1.15}>1.15x 速め</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          {showAudioProgressBar && (
+            <div className="audio-seek-row">
+              <button
+                type="button"
+                className="seek-step-btn"
+                onClick={() => handleSeekBy(-5)}
+                title="5秒戻す"
+                aria-label="5秒戻す"
+              >
+                <RotateCcw size={13} />
+                <span>5s</span>
+              </button>
+              <span className="audio-time-label">{formatAudioTime(audioCurrentTime)}</span>
+              <input
+                type="range"
+                className="audio-seek-slider"
+                min={0}
+                max={audioDuration}
+                step={0.1}
+                value={Math.min(audioCurrentTime, audioDuration)}
+                onChange={(e) => handleSeekToRatio(parseFloat(e.target.value))}
+                aria-label="再生位置"
+              />
+              <span className="audio-time-label">{formatAudioTime(audioDuration)}</span>
+              <button
+                type="button"
+                className="seek-step-btn"
+                onClick={() => handleSeekBy(5)}
+                title="5秒進む"
+                aria-label="5秒進む"
+              >
+                <span>5s</span>
+                <RotateCw size={13} />
+              </button>
+            </div>
+          )}
         </div>
 
         {justFinishedListening && (
@@ -690,7 +1213,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
             <p>
               まずは文字を見ずに英語音声だけで意味をイメージしてみましょう。
               {isPlayingFull && activeSentenceIdx !== null && (
-                <>（現在 {activeSentenceIdx + 1} / {activePassage.sentences.length} 文目を再生中）</>
+                <>（現在 {activeSentenceIdx + 1} / {activePassage.sentences.length} 文目付近を再生中）</>
               )}
             </p>
             <button
@@ -705,7 +1228,9 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
         ) : layoutMode === 'interleaved' ? (
           <div className="sentence-list" aria-label="英語の本文と日本語訳">
             <p className="sentence-tap-hint">
-              各文をタップするとその1文だけを英語で再生できます
+              {isUsingBackgroundAudio && audioDuration > 0
+                ? '各文をタップするとその位置へジャンプして再生できます'
+                : '各文をタップするとその1文だけを英語で再生できます'}
             </p>
             {activePassage.sentences.map((sentence, idx) => {
               const isCurrent = activeSentenceIdx === idx;
@@ -746,7 +1271,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
                             handlePlaySingleSentence(idx);
                           }
                         }}
-                        title="タップしてこの1文を再生"
+                        title="タップしてこの文を再生"
                       >
                         {sentence.en}
                       </span>
@@ -756,7 +1281,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
                 })}
               </p>
               <span className="paragraph-tap-note">
-                文をタップするとその文だけを音声再生できます
+                文をタップするとその位置から音声再生できます
               </span>
             </div>
 
@@ -824,7 +1349,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
           <button
             type="button"
             className="btn btn-sm btn-ghost"
-            onClick={handlePrev}
+            onClick={() => navigateRelative(-1, false)}
             disabled={navList.length <= 1}
           >
             <ChevronLeft size={16} />
@@ -843,7 +1368,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
           <button
             type="button"
             className="btn btn-sm btn-ghost"
-            onClick={handleNext}
+            onClick={() => navigateRelative(1, false)}
             disabled={navList.length <= 1}
           >
             <span>次の読み物</span>

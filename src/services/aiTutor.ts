@@ -1,4 +1,5 @@
 import {
+  AccentCode,
   ChatFeedback,
   CompositionEvalResult,
   CustomPhraseItem,
@@ -18,6 +19,7 @@ import {
 import { evaluatePronunciation } from '../utils/pronunciation';
 
 const FAST_MODEL = 'gemini-3.5-flash-lite';
+const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const FAST_CONFIG = { thinking_level: 'minimal' as const };
 
 export interface FastReplyResponse {
@@ -994,4 +996,91 @@ export async function generatePersonalizedReading(params: {
     fallbackNotice:
       'あなたの設定（レベル・興味テーマ）に一番近い内蔵読み物をピックアップしました。設定画面で Gemini APIキーを登録すると、好きなテーマや苦手な表現に合わせたオリジナルの400文字英文を何度でもAI生成できます！',
   };
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+/**
+ * Generates real WAV audio via Gemini 3.8 Flash-Lite TTS so mobile browsers
+ * can play the passage through HTML <audio> with screen-off background playback
+ * and lock-screen Media Session controls.
+ */
+export async function synthesizeReadingAudio(params: {
+  text: string;
+  accent: AccentCode;
+  apiKey: string;
+}): Promise<Blob> {
+  const trimmedKey = params.apiKey.trim();
+  const cleanText = params.text.trim();
+  if (!trimmedKey) {
+    throw new Error('Gemini APIキーが設定されていません。');
+  }
+  if (!cleanText) {
+    throw new Error('読み上げる英文がありません。');
+  }
+
+  const { GoogleGenAI } = await import('@google/genai');
+  const client = new GoogleGenAI({
+    apiKey: trimmedKey,
+    httpOptions: { apiVersion: 'v1beta' },
+  });
+
+  const styleHint =
+    params.accent === 'en-GB'
+      ? 'clear, warm, natural British English narration at a comfortable pace for listening practice'
+      : 'clear, warm, natural American English narration at a comfortable pace for listening practice';
+
+  const interaction = await client.interactions.create({
+    model: TTS_MODEL,
+    store: false,
+    input: [
+      {
+        type: 'user_input',
+        content: [
+          {
+            type: 'text',
+            text: cleanText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: styleHint,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    response_format: { type: 'audio' },
+    generation_config: {
+      speech_config: [{ voice: 'Kore' }],
+    },
+  });
+
+  let audioData = interaction.output_audio?.data;
+  let mimeType = interaction.output_audio?.mime_type || 'audio/wav';
+
+  if (!audioData && Array.isArray(interaction.steps)) {
+    for (const step of interaction.steps) {
+      if (step.type !== 'model_output' || !Array.isArray(step.content)) continue;
+      for (const item of step.content) {
+        if (item.type === 'audio' && item.data) {
+          audioData = item.data;
+          mimeType = item.mime_type || 'audio/wav';
+        }
+      }
+    }
+  }
+
+  if (!audioData) {
+    throw new Error('AI音声データの取得に失敗しました。もう一度お試しください。');
+  }
+
+  return base64ToBlob(audioData, mimeType);
 }

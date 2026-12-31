@@ -64,7 +64,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               autoComplete="off"
             />
             <small className="help-text">
-              キーを設定すると、ロールプレイが自由なAI英会話（高速モデル: gemini-3.5-flash-lite）になり、日本語→英語の自由翻訳・AI発音コーチ・自分専用の約400文字英語読み物生成も利用できます。キーはこのブラウザの localStorage のみに保存されます。
+              キーを設定すると、ロールプレイが自由なAI英会話（高速モデル: gemini-3.5-flash-lite）になり、日本語→英語の自由翻訳・AI発音コーチ・自分専用の約400文字英語読み物生成＆画面オフ対応AI音声再生（gemini-3.8-flash-lite-tts）も利用できます。キーはこのブラウザの localStorage のみに保存されます。
             </small>
           </div>
 
