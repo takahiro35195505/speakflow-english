@@ -150,6 +150,7 @@ export type ReadingStyle = 'essay' | 'story' | 'article' | 'diary';
 export interface ReadingSentence {
   en: string;
   ja: string;
+  grammarJa?: string;
 }
 
 export interface ReadingVocab {

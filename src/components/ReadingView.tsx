@@ -10,6 +10,7 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
+  GraduationCap,
   HardDrive,
   Headphones,
   Loader2,
@@ -37,6 +38,7 @@ import {
   READING_TOPICS,
 } from '../data/readings';
 import {
+  explainReadingGrammar,
   generatePersonalizedReading,
   synthesizeReadingAudio,
 } from '../services/aiTutor';
@@ -79,6 +81,7 @@ interface ReadingViewProps {
   savedReadings: ReadingPassage[];
   onUpdatePrefs: (patch: Partial<ReadingPreferences>) => void;
   onAddReading: (passage: ReadingPassage) => void;
+  onUpdateReading: (id: string, patch: Partial<ReadingPassage>) => void;
   onDeleteReading: (id: string) => void;
   onToggleReadingCompleted: (id: string) => void;
   onMarkReadingCompletedOnce: (id: string) => void;
@@ -100,6 +103,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
   savedReadings,
   onUpdatePrefs,
   onAddReading,
+  onUpdateReading,
   onDeleteReading,
   onToggleReadingCompleted,
   onMarkReadingCompletedOnce,
@@ -109,12 +113,14 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
 }) => {
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isLoadingGrammar, setIsLoadingGrammar] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [layoutMode, setLayoutMode] = useState<ReadingLayoutMode>('interleaved');
   const [showJapanese, setShowJapanese] = useState(true);
   const [showEnglish, setShowEnglish] = useState(true);
+  const [showGrammar, setShowGrammar] = useState(true);
   const [loopListening, setLoopListening] = useState(false);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('recommended');
 
@@ -693,6 +699,38 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
     }
   };
 
+  const handleGenerateGrammar = async () => {
+    if (isLoadingGrammar || !hasApiKey) return;
+    setIsLoadingGrammar(true);
+    setErrorMsg(null);
+    const targetId = activePassage.id;
+
+    try {
+      const explanations = await explainReadingGrammar({
+        sentences: activePassage.sentences,
+        level: activePassage.level,
+        apiKey: settings.geminiApiKey,
+      });
+      const updatedSentences = activePassage.sentences.map((s, i) => ({
+        ...s,
+        grammarJa: explanations[i] || s.grammarJa,
+      }));
+      onUpdateReading(targetId, { sentences: updatedSentences });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `文法解説の作成に失敗しました: ${err.message}`
+          : '文法解説の作成に失敗しました。もう一度お試しください。'
+      );
+    } finally {
+      setIsLoadingGrammar(false);
+    }
+  };
+
+  const hasGrammarExplanations = activePassage.sentences.some((s) =>
+    Boolean(s.grammarJa?.trim())
+  );
+
   const selectedTopicLabels = prefs.topics
     .map((id) => getTopicMeta(id).labelJa)
     .slice(0, 2)
@@ -774,7 +812,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
                 <Headphones size={13} />
                 声が出せない外でもOK
               </span>
-              <span className="cat-badge">約400文字 · 英語読み上げ＆日本語訳つき</span>
+              <span className="cat-badge">約400文字 · 読み上げ・和訳・文法解説つき</span>
             </div>
             <h2>自分だけの英語ミニ読み物</h2>
             <p className="reading-profile-summary">
@@ -1200,6 +1238,14 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
               {showJapanese ? <Eye size={14} /> : <EyeOff size={14} />}
               <span>日本語訳 {showJapanese ? 'ON' : 'OFF'}</span>
             </button>
+            <button
+              type="button"
+              className={`chip-toggle ${showGrammar ? 'on accent' : ''}`}
+              onClick={() => setShowGrammar((v) => !v)}
+            >
+              <GraduationCap size={14} />
+              <span>文法解説 {showGrammar ? 'ON' : 'OFF'}</span>
+            </button>
           </div>
         </div>
 
@@ -1226,7 +1272,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
             </button>
           </div>
         ) : layoutMode === 'interleaved' ? (
-          <div className="sentence-list" aria-label="英語の本文と日本語訳">
+          <div className="sentence-list" aria-label="英語の本文と日本語訳・文法解説">
             <p className="sentence-tap-hint">
               {isUsingBackgroundAudio && audioDuration > 0
                 ? '各文をタップするとその位置へジャンプして再生できます'
@@ -1247,10 +1293,54 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
                   <div className="sentence-row-content">
                     <p className="sentence-en">{sentence.en}</p>
                     {showJapanese && <p className="sentence-ja">{sentence.ja}</p>}
+                    {showGrammar && sentence.grammarJa && (
+                      <div className="sentence-grammar">
+                        <span className="grammar-mini-tag">文法</span>
+                        <span className="sentence-grammar-text">
+                          {sentence.grammarJa}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </button>
               );
             })}
+
+            {showGrammar && !hasGrammarExplanations && (
+              <div className="grammar-backfill-box">
+                <div className="grammar-backfill-copy">
+                  <GraduationCap size={16} />
+                  <span>
+                    この読み物にはまだ文法解説が付いていません。AIで1文ずつの文法構造・修飾関係を解説できます。
+                  </span>
+                </div>
+                {hasApiKey ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ai"
+                    onClick={handleGenerateGrammar}
+                    disabled={isLoadingGrammar}
+                  >
+                    {isLoadingGrammar ? (
+                      <Loader2 size={15} className="spin-icon" />
+                    ) : (
+                      <Sparkles size={15} />
+                    )}
+                    <span>
+                      {isLoadingGrammar ? '文法解説を作成中...' : 'AIで文法解説を作成する'}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-secondary"
+                    onClick={onOpenSettings}
+                  >
+                    APIキー設定
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <div className="paragraph-reader">
@@ -1302,6 +1392,73 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
                   })}
                 </p>
               </div>
+            )}
+
+            {showGrammar && (
+              hasGrammarExplanations ? (
+                <div className="paragraph-grammar-box">
+                  <div className="paragraph-grammar-head">
+                    <GraduationCap size={15} />
+                    <span>文ごとの文法解説（タップでその文を再生）</span>
+                  </div>
+                  <div className="paragraph-grammar-list">
+                    {activePassage.sentences.map((sentence, idx) => {
+                      if (!sentence.grammarJa) return null;
+                      const isCurrent = activeSentenceIdx === idx;
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          className={`paragraph-grammar-item ${isCurrent ? 'speaking' : ''}`}
+                          onClick={() => handlePlaySingleSentence(idx)}
+                        >
+                          <span className="grammar-index-badge">{idx + 1}</span>
+                          <div className="paragraph-grammar-body">
+                            <span className="paragraph-grammar-en">{sentence.en}</span>
+                            <span className="paragraph-grammar-note">
+                              {sentence.grammarJa}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="grammar-backfill-box">
+                  <div className="grammar-backfill-copy">
+                    <GraduationCap size={16} />
+                    <span>
+                      この読み物にはまだ文法解説が付いていません。AIで1文ずつの文法構造・修飾関係を解説できます。
+                    </span>
+                  </div>
+                  {hasApiKey ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ai"
+                      onClick={handleGenerateGrammar}
+                      disabled={isLoadingGrammar}
+                    >
+                      {isLoadingGrammar ? (
+                        <Loader2 size={15} className="spin-icon" />
+                      ) : (
+                        <Sparkles size={15} />
+                      )}
+                      <span>
+                        {isLoadingGrammar ? '文法解説を作成中...' : 'AIで文法解説を作成する'}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-secondary"
+                      onClick={onOpenSettings}
+                    >
+                      APIキー設定
+                    </button>
+                  )}
+                </div>
+              )
             )}
           </div>
         )}

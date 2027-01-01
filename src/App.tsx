@@ -93,6 +93,17 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleUpdateReading = (
+    id: string,
+    patch: Partial<ReadingPassage>
+  ) => {
+    setSavedReadings((prev) => {
+      const next = prev.map((p) => (p.id === id ? { ...p, ...patch } : p));
+      saveSavedReadings(next);
+      return next;
+    });
+  };
+
   const handleDeleteReading = (id: string) => {
     setSavedReadings((prev) => {
       const next = prev.filter((p) => p.id !== id);
@@ -287,6 +298,7 @@ export const App: React.FC = () => {
             savedReadings={savedReadings}
             onUpdatePrefs={handleUpdateReadingPrefs}
             onAddReading={handleAddReading}
+            onUpdateReading={handleUpdateReading}
             onDeleteReading={handleDeleteReading}
             onToggleReadingCompleted={handleToggleReadingCompleted}
             onMarkReadingCompletedOnce={handleMarkReadingCompletedOnce}

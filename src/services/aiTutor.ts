@@ -3,6 +3,7 @@ import {
   ChatFeedback,
   CompositionEvalResult,
   CustomPhraseItem,
+  Difficulty,
   ReadingPassage,
   ReadingPreferences,
   ReadingTopicId,
@@ -800,7 +801,7 @@ const READING_GENERATION_SCHEMA = {
     sentences: {
       type: 'array',
       description:
-        '4 to 6 natural English sentences whose combined character count (including spaces) is tightly around 400 characters (350-440 characters total, roughly 65-80 words). Each sentence has a natural Japanese translation.',
+        '4 to 6 natural English sentences whose combined character count (including spaces) is tightly around 400 characters (350-440 characters total, roughly 65-80 words). Each sentence has a natural Japanese translation and a concise Japanese grammar breakdown.',
       items: {
         type: 'object',
         properties: {
@@ -812,8 +813,13 @@ const READING_GENERATION_SCHEMA = {
             type: 'string',
             description: 'Natural, idiomatic Japanese translation of this sentence.',
           },
+          grammarJa: {
+            type: 'string',
+            description:
+              '1-2 concise, easy-to-understand Japanese sentences explaining the key grammar structure, clause connection, tense, or preposition in this sentence so a learner shadowing it understands it 100%.',
+          },
         },
-        required: ['en', 'ja'],
+        required: ['en', 'ja', 'grammarJa'],
       },
     },
     keyExpressions: {
@@ -892,7 +898,7 @@ export async function generatePersonalizedReading(params: {
         : [];
 
     const promptLines = [
-      `Write a personalized English reading & listening passage for a Japanese learner who is studying silently outdoors/commuting.`,
+      `Write a personalized English reading & listening passage for a Japanese learner who is studying silently outdoors/commuting or shadowing.`,
       `Target length: VERY IMPORTANT — total combined English text across all sentences MUST be approximately 400 characters (between 360 and 435 characters including spaces, roughly 65 to 80 words, 4 to 5 sentences).`,
       `Difficulty: ${levelGuide}`,
       `Topic: ${topicMeta.labelEn} (topic id: "${chosenTopic}")`,
@@ -906,7 +912,7 @@ export async function generatePersonalizedReading(params: {
       excludeTitles.length > 0
         ? `Avoid repeating these recent titles/themes: ${excludeTitles.slice(0, 8).join(', ')}`
         : '',
-      `Make the English sound great when read aloud by text-to-speech, and provide natural Japanese translations for each sentence.`,
+      `Make the English sound great when read aloud by text-to-speech, and provide natural Japanese translations plus clear, friendly sentence-level Japanese grammar explanations (grammarJa) for every sentence.`,
     ].filter(Boolean);
 
     const interaction = await client.interactions.create({
@@ -914,7 +920,7 @@ export async function generatePersonalizedReading(params: {
       store: false,
       generation_config: FAST_CONFIG,
       system_instruction:
-        'You are an expert English reading & listening content creator for Japanese learners. Create engaging, concise ~400-character English mini-readings with accurate sentence-by-sentence Japanese translations and practical listening tips.',
+        'You are an expert English reading, grammar, and listening teacher for Japanese learners. Create engaging, concise ~400-character English mini-readings with accurate sentence-by-sentence Japanese translations, easy-to-follow grammar breakdowns (clause structure, verb patterns, tenses, prepositions), and practical listening tips.',
       input: promptLines.join('\n'),
       response_format: {
         type: 'text',
@@ -927,7 +933,7 @@ export async function generatePersonalizedReading(params: {
       titleEn: string;
       titleJa: string;
       topic: ReadingTopicId;
-      sentences: { en: string; ja: string }[];
+      sentences: { en: string; ja: string; grammarJa?: string }[];
       keyExpressions: { word: string; meaningJa: string; noteJa?: string }[];
       listeningTipJa: string;
       personalizationNoteJa: string;
@@ -939,7 +945,11 @@ export async function generatePersonalizedReading(params: {
     const validSentences = Array.isArray(parsed.sentences)
       ? parsed.sentences
           .filter((s) => s && typeof s.en === 'string' && s.en.trim().length > 0)
-          .map((s) => ({ en: s.en.trim(), ja: (s.ja ?? '').trim() }))
+          .map((s) => ({
+            en: s.en.trim(),
+            ja: (s.ja ?? '').trim(),
+            grammarJa: s.grammarJa?.trim() || undefined,
+          }))
       : [];
 
     if (validSentences.length === 0) {
@@ -1083,4 +1093,73 @@ export async function synthesizeReadingAudio(params: {
   }
 
   return base64ToBlob(audioData, mimeType);
+}
+
+const READING_GRAMMAR_SCHEMA = {
+  type: 'object',
+  properties: {
+    explanations: {
+      type: 'array',
+      description:
+        'An array of concise Japanese grammar explanations matching the exact order and count of the provided English sentences.',
+      items: {
+        type: 'string',
+        description:
+          '1-2 concise, easy-to-understand Japanese sentences explaining the clause structure, verb pattern, tense, or preposition of the corresponding sentence.',
+      },
+    },
+  },
+  required: ['explanations'],
+};
+
+/**
+ * Generates sentence-by-sentence Japanese grammar explanations for an existing
+ * reading passage (e.g. an AI passage saved before grammar explanations were added).
+ */
+export async function explainReadingGrammar(params: {
+  sentences: { en: string; ja: string }[];
+  level: Difficulty;
+  apiKey: string;
+}): Promise<string[]> {
+  const trimmedKey = params.apiKey.trim();
+  if (!trimmedKey) {
+    throw new Error('Gemini APIキーが設定されていません。');
+  }
+  if (params.sentences.length === 0) {
+    return [];
+  }
+
+  const { GoogleGenAI } = await import('@google/genai');
+  const client = new GoogleGenAI({ apiKey: trimmedKey });
+
+  const numberedLines = params.sentences
+    .map((s, i) => `${i + 1}. EN: ${s.en}\n   JA: ${s.ja}`)
+    .join('\n');
+
+  const interaction = await client.interactions.create({
+    model: FAST_MODEL,
+    store: false,
+    generation_config: FAST_CONFIG,
+    system_instruction:
+      'あなたは日本人学習者向けのわかりやすい英文法コーチです。シャドーイングしながら文の仕組みを100%理解できるよう、専門用語を使いすぎず、主語・動詞の骨格、修飾関係、時制、前置詞・不定詞・関係詞などのポイントを各文1〜2文の簡潔な日本語で解説してください。',
+    input: [
+      `学習者レベル: ${READING_DIFFICULTY_LABEL[params.level]}`,
+      `以下の${params.sentences.length}文それぞれに対して、同じ順番・同じ個数で文法解説を作成してください。`,
+      numberedLines,
+    ].join('\n\n'),
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: READING_GRAMMAR_SCHEMA,
+    },
+  });
+
+  const parsed = JSON.parse(interaction.output_text ?? '{}') as {
+    explanations?: string[];
+  };
+  const list = Array.isArray(parsed.explanations) ? parsed.explanations : [];
+  if (list.length === 0) {
+    throw new Error('文法解説の生成結果が空でした。もう一度お試しください。');
+  }
+  return params.sentences.map((_, i) => (list[i] ?? '').trim());
 }

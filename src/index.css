@@ -2607,6 +2607,152 @@ select {
   padding: 1px 2px;
 }
 
+.sentence-grammar {
+  margin-top: 4px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: #f0fdf9;
+  border: 1px solid var(--emerald-border);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.sentence-row.speaking .sentence-grammar {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.grammar-mini-tag {
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald);
+  margin-top: 1px;
+}
+
+.sentence-grammar-text {
+  font-size: 0.82rem;
+  line-height: 1.58;
+  color: #065f46;
+  font-weight: 500;
+}
+
+.paragraph-grammar-box {
+  background: #f0fdf9;
+  border: 1px solid var(--emerald-border);
+  border-radius: 16px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.paragraph-grammar-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #047857;
+}
+
+.paragraph-grammar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.paragraph-grammar-item {
+  width: 100%;
+  border: 1px solid rgba(167, 243, 208, 0.9);
+  background: #ffffff;
+  border-radius: 12px;
+  padding: 11px 13px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.paragraph-grammar-item:hover {
+  border-color: var(--emerald);
+  background: #f7fefc;
+}
+
+.paragraph-grammar-item.speaking {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.grammar-index-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--emerald-soft);
+  color: var(--emerald);
+  font-size: 0.74rem;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.paragraph-grammar-item.speaking .grammar-index-badge {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.paragraph-grammar-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.paragraph-grammar-en {
+  font-size: 0.86rem;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.paragraph-grammar-note {
+  font-size: 0.82rem;
+  line-height: 1.58;
+  color: #065f46;
+}
+
+.grammar-backfill-box {
+  padding: 13px 15px;
+  border-radius: 14px;
+  background: #f8fafc;
+  border: 1px dashed var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.grammar-backfill-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.83rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  flex: 1;
+  min-width: 200px;
+}
+
 .vocab-section {
   display: flex;
   flex-direction: column;
