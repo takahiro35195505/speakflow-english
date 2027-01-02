@@ -91,6 +91,17 @@ export interface PronunciationResult {
   timestamp: number;
 }
 
+export interface WordPronunciationGuide {
+  word: string;
+  ipa: string;
+  katakana: string;
+  howToPronounceJa: string;
+  mouthTipJa: string;
+  linkingHintJa?: string;
+  commonMistakeJa?: string;
+  usedAi: boolean;
+}
+
 export interface ChatFeedback {
   naturalAlternative: string;
   feedbackJa: string;

@@ -40,6 +40,7 @@ import {
   UserSettings,
 } from '../types';
 import { evaluatePronunciation } from '../utils/pronunciation';
+import { WordPronunciationCoach } from './WordPronunciationCoach';
 
 interface CustomTrainerViewProps {
   settings: UserSettings;
@@ -95,6 +96,7 @@ export const CustomTrainerView: React.FC<CustomTrainerViewProps> = ({
   const [isPlayingUserAudio, setIsPlayingUserAudio] = useState(false);
   const [aiCoaching, setAiCoaching] = useState<string | null>(null);
   const [loadingAiCoaching, setLoadingAiCoaching] = useState(false);
+  const [focusedWordIdx, setFocusedWordIdx] = useState<number | null>(null);
 
   const captureRef = useRef<VoiceCaptureSession | null>(null);
   const userAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -135,6 +137,7 @@ export const CustomTrainerView: React.FC<CustomTrainerViewProps> = ({
     setShadowResult(null);
     setInterimShadow('');
     setAiCoaching(null);
+    setFocusedWordIdx(null);
     setIsEditingEn(false);
     setErrorMsg(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -717,23 +720,43 @@ export const CustomTrainerView: React.FC<CustomTrainerViewProps> = ({
                 </div>
 
                 {shadowResult ? (
-                  <p className="phrase-en-words">
-                    {shadowResult.words.map((w, i) => (
-                      <span
-                        key={`${w.expected}-${i}`}
-                        className={`word-chip ${w.status}`}
-                        title={
-                          w.status === 'exact'
-                            ? 'クリアに認識されました！'
-                            : w.spoken
-                              ? `認識結果: "${w.spoken}"`
-                              : '聞き取れませんでした'
-                        }
-                      >
-                        {w.expected}
+                  <div className="phrase-en-words-wrap">
+                    <p className="phrase-en-words">
+                      {shadowResult.words.map((w, i) => (
+                        <button
+                          key={`${w.expected}-${i}`}
+                          type="button"
+                          className={`word-chip interactive ${w.status} ${
+                            focusedWordIdx === i ? 'selected' : ''
+                          }`}
+                          onClick={() => {
+                            speakEnglish(w.expected, {
+                              rate: 0.72,
+                              accent: settings.accent,
+                              voiceName: settings.voiceName,
+                            });
+                            if (w.status !== 'exact') {
+                              setFocusedWordIdx(i);
+                            }
+                          }}
+                          title={
+                            w.status === 'exact'
+                              ? 'タップして発音を確認'
+                              : w.spoken
+                                ? `認識結果: "${w.spoken}" — タップでゆっくり再生＆詳しい発音解説を見る`
+                                : '聞き取れませんでした — タップでゆっくり再生＆詳しい発音解説を見る'
+                          }
+                        >
+                          {w.expected}
+                        </button>
+                      ))}
+                    </p>
+                    {shadowResult.words.some((w) => w.status !== 'exact') && (
+                      <span className="word-chip-tap-hint">
+                        赤・黄色の単語をタップするとゆっくり再生＆下の詳細解説へ移動します
                       </span>
-                    ))}
-                  </p>
+                    )}
+                  </div>
                 ) : (
                   <p className="phrase-en">{activeItem.en}</p>
                 )}
@@ -911,6 +934,13 @@ export const CustomTrainerView: React.FC<CustomTrainerViewProps> = ({
                       <li key={i}>{line}</li>
                     ))}
                   </ul>
+
+                  <WordPronunciationCoach
+                    targetPhrase={activeItem.en}
+                    result={shadowResult}
+                    settings={settings}
+                    focusedWordIndex={focusedWordIdx}
+                  />
 
                   {hasApiKey && (
                     <div className="ai-coach-block">

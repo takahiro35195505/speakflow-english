@@ -10,6 +10,8 @@ import {
   SceneInfo,
   SuggestedReply,
   ToneStyle,
+  WordEvaluation,
+  WordPronunciationGuide,
 } from '../types';
 import {
   BUILTIN_READINGS,
@@ -1162,4 +1164,131 @@ export async function explainReadingGrammar(params: {
     throw new Error('文法解説の生成結果が空でした。もう一度お試しください。');
   }
   return params.sentences.map((_, i) => (list[i] ?? '').trim());
+}
+
+const WORD_PRONUNCIATION_GUIDES_SCHEMA = {
+  type: 'object',
+  properties: {
+    guides: {
+      type: 'array',
+      description:
+        'Detailed pronunciation coaching for each requested missed or close English word, in the same order.',
+      items: {
+        type: 'object',
+        properties: {
+          word: { type: 'string', description: 'The exact target English word.' },
+          ipa: {
+            type: 'string',
+            description: 'IPA transcription for this word (e.g. /ˈlɑːteɪ/).',
+          },
+          katakana: {
+            type: 'string',
+            description:
+              'Practical katakana pronunciation guide showing stress and linking (e.g. ラーテイ).',
+          },
+          howToPronounceJa: {
+            type: 'string',
+            description:
+              'Clear, friendly Japanese explanation (1-2 sentences) of rhythm, stress, and exact sound of this word.',
+          },
+          mouthTipJa: {
+            type: 'string',
+            description:
+              'Concrete physical step-by-step tip in Japanese on tongue position, lip shape, and breath/vibration.',
+          },
+          linkingHintJa: {
+            type: 'string',
+            description:
+              'How this word links with its neighboring words in the target sentence (short Japanese sentence).',
+          },
+          commonMistakeJa: {
+            type: 'string',
+            description:
+              'Why Japanese learners or speech recognition miss this word (referencing what was misrecognized if given).',
+          },
+        },
+        required: [
+          'word',
+          'ipa',
+          'katakana',
+          'howToPronounceJa',
+          'mouthTipJa',
+          'linkingHintJa',
+          'commonMistakeJa',
+        ],
+      },
+    },
+  },
+  required: ['guides'],
+};
+
+export async function getDetailedWordPronunciationGuides(params: {
+  targetPhrase: string;
+  spokenText: string;
+  targetWords: WordEvaluation[];
+  accent: AccentCode;
+  apiKey: string;
+}): Promise<WordPronunciationGuide[]> {
+  const trimmedKey = params.apiKey.trim();
+  if (!trimmedKey || params.targetWords.length === 0) return [];
+
+  const { GoogleGenAI } = await import('@google/genai');
+  const client = new GoogleGenAI({ apiKey: trimmedKey });
+
+  const accentLabel =
+    params.accent === 'en-GB' ? 'British English (en-GB)' : 'American English (en-US)';
+  const wordLines = params.targetWords
+    .slice(0, 6)
+    .map((w, idx) => {
+      const statusLabel = w.status === 'missed' ? '赤(認識できず)' : '黄(惜しい)';
+      const heard = w.spoken ? ` / 認識された語: "${w.spoken}"` : '';
+      return `${idx + 1}. "${w.expected}" [${statusLabel}${heard}]`;
+    })
+    .join('\n');
+
+  const interaction = await client.interactions.create({
+    model: FAST_MODEL,
+    store: false,
+    generation_config: FAST_CONFIG,
+    system_instruction:
+      'You are an expert English phonetics & pronunciation coach for Japanese learners. For each missed/close word, explain concretely how to move the tongue, lips, and breath, how it links in the sentence, and why it is hard for Japanese speakers. Keep every field crisp, practical, and encouraging in Japanese.',
+    input: [
+      `Target accent: ${accentLabel}`,
+      `Full target sentence: "${params.targetPhrase}"`,
+      `Learner's recognized transcript: "${params.spokenText || '(認識なし)'}"`,
+      `Words to coach in detail:\n${wordLines}`,
+    ].join('\n'),
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: WORD_PRONUNCIATION_GUIDES_SCHEMA,
+    },
+  });
+
+  const parsed = JSON.parse(interaction.output_text ?? '{}') as {
+    guides?: Array<{
+      word?: string;
+      ipa?: string;
+      katakana?: string;
+      howToPronounceJa?: string;
+      mouthTipJa?: string;
+      linkingHintJa?: string;
+      commonMistakeJa?: string;
+    }>;
+  };
+
+  if (!Array.isArray(parsed.guides)) return [];
+
+  return parsed.guides
+    .filter((g) => g && typeof g.word === 'string' && g.word.trim().length > 0)
+    .map((g) => ({
+      word: g.word!.trim(),
+      ipa: g.ipa?.trim() || '',
+      katakana: g.katakana?.trim() || '',
+      howToPronounceJa: g.howToPronounceJa?.trim() || '',
+      mouthTipJa: g.mouthTipJa?.trim() || '',
+      linkingHintJa: g.linkingHintJa?.trim() || undefined,
+      commonMistakeJa: g.commonMistakeJa?.trim() || undefined,
+      usedAi: true,
+    }));
 }
